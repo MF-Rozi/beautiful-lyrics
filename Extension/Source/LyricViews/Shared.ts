@@ -121,7 +121,19 @@ export const GetCoverArtForSong = (): [string, (number | undefined)] => {
 }
 
 // Blurred Cover Art Generation
-let Blurred_CovertArt: OffscreenCanvas
+let Blurred_CovertArt: (OffscreenCanvas | undefined)
+let FallbackCoverArtCanvas: (OffscreenCanvas | undefined)
+const GetFallbackCoverArtCanvas = (): OffscreenCanvas => {
+	if (FallbackCoverArtCanvas === undefined) {
+		const canvas = new OffscreenCanvas(1, 1)
+		const ctx = canvas.getContext('2d')
+		if (ctx !== null) {
+			ctx.clearRect(0, 0, 1, 1)
+		}
+		FallbackCoverArtCanvas = canvas
+	}
+	return FallbackCoverArtCanvas
+}
 const CoverArtBlurred = new Signal()
 const GenerateBlurredCoverArt = async () => {
 	try {
@@ -212,12 +224,22 @@ export const ApplyDynamicBackground = (element: HTMLElement, maid: Maid) => {
 	const sceneMesh = new THREE.Mesh(MeshGeometry, meshMaterial)
 	renderScene.add(sceneMesh)
 
+	let currentTexture: (THREE.CanvasTexture | undefined)
+	const DisposeCurrentTexture = () => {
+		if (currentTexture !== undefined) {
+			currentTexture.dispose()
+			currentTexture = undefined
+		}
+	}
+
 	const renderer = new THREE.WebGLRenderer({ alpha: true })
 	const rendererElement = renderer.domElement
 	renderer.setPixelRatio(globalThis.devicePixelRatio)
 	rendererElement.classList.add(`${BackgroundClassName}-Container`)
 	maid.Give(
 		() => {
+			DisposeCurrentTexture()
+			meshMaterial.dispose()
 			renderer.dispose()
 			renderer.forceContextLoss()
 		}
@@ -225,10 +247,18 @@ export const ApplyDynamicBackground = (element: HTMLElement, maid: Maid) => {
 	maid.Give(rendererElement)
 
 	const UpdateBackgroundImages = () => {
-		const texture = new THREE.CanvasTexture(Blurred_CovertArt)
-		texture.minFilter = THREE.NearestFilter
-		texture.magFilter = THREE.NearestFilter
-		materialUniforms.BlurredCoverArt.value = texture
+		const sourceCanvas = Blurred_CovertArt ?? GetFallbackCoverArtCanvas()
+		const nextTexture = new THREE.CanvasTexture(sourceCanvas)
+		nextTexture.minFilter = THREE.NearestFilter
+		nextTexture.magFilter = THREE.NearestFilter
+		nextTexture.needsUpdate = true
+
+		const previousTexture = currentTexture
+		currentTexture = nextTexture
+		materialUniforms.BlurredCoverArt.value = nextTexture
+		if (previousTexture !== undefined) {
+			previousTexture.dispose()
+		}
 		renderer.render(renderScene, RenderCamera)
 	}
 	UpdateBackgroundImages()

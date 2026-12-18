@@ -3,7 +3,7 @@ import {
 	GlobalMaid,
 	OnSpotifyReady,
 	HistoryLocation, SpotifyHistory,
-	ShowNotification, SpotifyFetch
+	ShowNotification
 } from "@Spices/Spicetify/Services/Session.ts"
 import { Timeout } from "@Universal/Modules/Scheduler.ts"
 
@@ -25,9 +25,8 @@ OnSpotifyReady
 				)
 			)
 
-			let discordId: bigint
 			try {
-				discordId = BigInt(rawDiscordId)
+				BigInt(rawDiscordId)
 			} catch (_) {
 				ShowNotification(
 					`Cannot Verify Your Discord Account (Invalid Discord Id, ${rawDiscordId})`,

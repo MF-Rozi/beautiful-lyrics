@@ -1,19 +1,4 @@
-@font-face {
-	font-family: "BeautifulLyrics";
-	src: url("/fonts/SpotifyMixUI-Regular.woff2") format("woff2");
-	font-weight: 400 500;
-	font-style: normal;
-	font-display: swap;
-}
-
-@font-face {
-	font-family: "BeautifulLyrics";
-	src: url("/fonts/SpotifyMixUI-Bold.woff2") format("woff2");
-	font-weight: 600 700;
-	font-style: normal;
-	font-display: swap;
-}
-
+// Uses Spotify's native Encore font stack via CSS custom properties (no missing /fonts/*.woff2 requests)
 body:has(.SliderBar.Active) {
 	cursor: pointer;
 }
@@ -21,7 +6,7 @@ body:has(.SliderBar.Active) {
 .Root__right-sidebar:has(.main-nowPlayingView-section, [data-npv-root], canvas) {
 	--background-tint: color-mix(
 		in srgb,
-		rgb(var(--spice-rgb-selected-row)) 7%,
+		rgb(var(--spice-rgb-selected-row, 255, 255, 255)) 7%,
 		transparent
 	);
 	--spice-card: var(--background-tint);
@@ -72,7 +57,8 @@ body:has(.SliderBar.Active) {
 		}
 	}
 
-	.BeautifulLyricsBackground [data-canvas-surface] > div:has(> div + div + div) {
+	// Dim nested canvas layers under Spotify's canvas surface without relying on brittle div child counts
+	.BeautifulLyricsBackground [data-canvas-surface] canvas:not(.BeautifulLyricsBackground-Container) {
 		opacity: 0.35;
 	}
 
@@ -100,14 +86,13 @@ body:has(.SliderBar.Active) {
 		}
 	}
 
-	button[type="button"] {
+	.main-nowPlayingView-section button[type="button"]:is(
+		.Button-sm-buttonSecondary-useBrowserDefaultFocusStyle,
+		.Button-sm-buttonSecondary-isUsingKeyboard-useBrowserDefaultFocusStyle
+	) {
 		background-color: transparent !important;
 		color: rgba(255, 255, 255, 0.8);
-
-		.Button-sm-buttonSecondary-useBrowserDefaultFocusStyle,
-		.Button-sm-buttonSecondary-isUsingKeyboard-useBrowserDefaultFocusStyle {
-			border: 1px solid rgba(255, 255, 255, 0.5);
-		}
+		border: 1px solid rgba(255, 255, 255, 0.5);
 	}
 }
 

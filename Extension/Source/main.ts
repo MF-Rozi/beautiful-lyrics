@@ -178,7 +178,14 @@ const Load = async () => {
 		)*/
 	}
 
-	{ // Handle our Debugging (gives Linux an opportunity to get this information)
+	// Handle our Debugging only when explicitly opted in via localStorage
+	let debugEnabled = false
+	try {
+		debugEnabled = (globalThis.localStorage?.getItem("BeautifulLyrics:Debug") === "true")
+	} catch (_) {
+		debugEnabled = false
+	}
+	if (debugEnabled) { // Handle our Debugging (gives Linux an opportunity to get this information)
 		const OnGetSpotifyAndSpicetifyInformation = () => {
 			SpotifyInternalFetch.get("sp://desktop/v1/version")
 			.catch(
@@ -248,7 +255,9 @@ const Load = async () => {
 		)
 	}
 }
-Load()
+Load().catch((error) => {
+	console.error("[BeautifulLyrics] Failed to initialize:", error)
+})
 
 // Finally, return our maid and also return our UpdateNotificationDetailer
 export const UpdateNotice: UpdateNoticeConfiguration = {

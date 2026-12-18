@@ -18,7 +18,7 @@ export type HistoryLocation = {
 export const GlobalMaid: Maid = new Maid()
 
 // Development Environment Flag (useful for testing purposes)
-export const IsDevelopment: boolean = import.meta.url.includes("localhost")
+export const IsDevelopment: boolean = (typeof import.meta?.url === "string") && import.meta.url.includes("localhost")
 
 // Store all our Spotify Services
 // deno-lint-ignore no-explicit-any

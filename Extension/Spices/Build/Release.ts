@@ -1,8 +1,9 @@
 // Standard imports
 import { join, fromFileUrl } from "jsr:@std/path@0.223.0"
+import { ensureDir } from "jsr:@std/fs@0.223.0"
 
 // TUI Imports
-import { tty, colors } from "jsr:@codemonument/cliffy@1.0.0-rc.3/ansi"
+import { colors } from "jsr:@codemonument/cliffy@1.0.0-rc.3/ansi"
 
 // Spicetify Imports
 import { ToggleExtension, Apply } from "../Spicetify/Terminal.ts"
@@ -22,8 +23,23 @@ export default async function(forceToVersion?: true) {
 		throw new Error("Releasing to GitHub is not supported yet.")
 	}
 
-	// Reset our screen
-	tty.cursorSave.cursorHide.cursorTo(0, 0).eraseScreen()
+	// Self-contained single-file release (no external auto-update server required)
+	if (BuildReleaseLocation.Type === "SelfContained") {
+		console.log("")
+		console.log(colors.bgGreen.rgb24("  Bundling Self-Contained Release...  ", 0x161616))
+
+		const releaseDirectory = join("./Builds", "Release")
+		await ensureDir(releaseDirectory)
+		for await (const entry of Deno.readDir(releaseDirectory)) {
+			await Deno.remove(join(releaseDirectory, entry.name), { recursive: true })
+		}
+
+		const bundleCode = await Bundle({ Type: "Offline" }) as string
+		await Deno.writeTextFile(join(releaseDirectory, `${BuildName}.mjs`), bundleCode)
+
+		DisplayDoneStatus()
+		return
+	}
 
 	// Display our bundling message
 	console.log("")

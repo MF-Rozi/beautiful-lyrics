@@ -31,4 +31,7 @@ export const BuildReleaseLocation: (
 		Url: string,
 		VersionCheckUrl: string
 	}
+	| {
+		Type: "SelfContained"
+	}
 ) = buildJSON.ReleaseLocation

@@ -7,10 +7,9 @@ export type { ProviderLyrics }
 
 // Language Modules
 import { franc } from "npm:franc@^6.2.0"
-import Kuroshiro from "npm:@sglkc/kuroshiro@^1.0.1"
-import * as KuromojiAnalyzer from "./KuromojiAnalyzer.ts"
 import pinyin from "@Pinyin/Source/main.ts"
 import Aromanize from "./Aromanize.ts"
+import { RomanizeJapaneseLineText, RomanizeJapaneseSyllables } from "./JapaneseRomanizer.ts"
 
 // Lyrics Types
 type NaturalAlignment = ("Right" | "Left")
@@ -44,9 +43,6 @@ const RightToLeftLanguages = [
 	'men'
 ]
 
-const RomajiConverter = new Kuroshiro()
-const RomajiPromise = RomajiConverter.init(KuromojiAnalyzer)
-
 const KoreanTextTest = /[\uac00-\ud7af]|[\u1100-\u11ff]|[\u3130-\u318f]|[\ua960-\ua97f]|[\ud7b0-\ud7ff]/
 const ChineseTextText = /([\u4E00-\u9FFF])/
 const JapaneseTextText = /([ぁ-んァ-ン])/
@@ -69,8 +65,13 @@ const GenerateChineseRomanization = <L extends TextMetadata>(
 					group: true
 				}
 			)
-			.then(result => lyricMetadata.RomanizedText = result.join("-"))
-			.then(() => "Chinese")
+			.then(result => {
+				lyricMetadata.RomanizedText = result.join("-")
+				return "Chinese" as const
+			})
+			.catch((error) => {
+				console.warn("[BeautifulLyrics] Chinese romanization failed:", error)
+			})
 		)
 	} else {
 		return Promise.resolve()
@@ -83,19 +84,14 @@ const GenerateJapaneseRomanization = <L extends TextMetadata>(
 ): Promise<RomanizedLanguage | void> => {
 	if ((primaryLanguage === "jpn") || JapaneseTextText.test(lyricMetadata.Text)) {
 		return (
-			RomajiPromise.then(
-				() => RomajiConverter.convert(
-					lyricMetadata.Text,
-					{
-						to: "romaji",
-						mode: "spaced"
-					}
-				)
-			)
+			RomanizeJapaneseLineText(lyricMetadata.Text)
 			.then(
 				result => {
-					lyricMetadata.RomanizedText = result
-					return "Japanese"
+					if (result !== undefined) {
+						lyricMetadata.RomanizedText = result
+						return "Japanese" as const
+					}
+					return undefined
 				}
 			)
 		)
@@ -160,11 +156,7 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 	if (lyrics.Type === "Static") {
 		// Determine our language AND natural-alignment
 		{
-			// Put all our text together for processing
-			let textToProcess = lyrics.Lines[0].Text
-			for (let index = 1; index < lyrics.Lines.length; index += 1) {
-				textToProcess += `\n${lyrics.Lines[index].Text}`
-			}
+			const textToProcess = lyrics.Lines.map(line => line.Text).join("\n")
 
 			// Determine our language
 			const language = franc(textToProcess)
@@ -210,7 +202,7 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 			// Put all our text together for processing
 			const lines = []
 			for (const vocalGroup of lyrics.Content) {
-				if (vocalGroup.Type === "Vocal") {
+				if ((vocalGroup.Type === "Vocal") && (vocalGroup.Lead.Syllables.length > 0)) {
 					let text = vocalGroup.Lead.Syllables[0].Text
 					for (let index = 1; index < vocalGroup.Lead.Syllables.length; index += 1) {
 						const syllable = vocalGroup.Lead.Syllables[index]
@@ -231,15 +223,41 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 		}
 
 		// Go through and romanize everything
+		const isJapaneseTrack = ((lyrics.Language === "jpn") || JapaneseTextText.test(
+			lyrics.Content.map(v => v.Type === "Vocal" ? v.Lead.Syllables.map(s => s.Text).join("") : "").join("\n")
+		))
 		for(const vocalGroup of lyrics.Content) {
 			if (vocalGroup.Type == "Vocal") {
-				for(const syllable of vocalGroup.Lead.Syllables) {
-					romanizationPromises.push(GenerateRomanization(syllable, lyrics))
-				}
-
-				if (vocalGroup.Background !== undefined) {
-					for(const syllable of vocalGroup.Background[0].Syllables) {
+				if (isJapaneseTrack) {
+					romanizationPromises.push(
+						RomanizeJapaneseSyllables(vocalGroup.Lead.Syllables).then(romanized => {
+							if (romanized) {
+								lyrics.RomanizedLanguage = "Japanese"
+							}
+						})
+					)
+					if (vocalGroup.Background !== undefined) {
+						for(const backgroundVocal of vocalGroup.Background) {
+							romanizationPromises.push(
+								RomanizeJapaneseSyllables(backgroundVocal.Syllables).then(romanized => {
+									if (romanized) {
+										lyrics.RomanizedLanguage = "Japanese"
+									}
+								})
+							)
+						}
+					}
+				} else {
+					for(const syllable of vocalGroup.Lead.Syllables) {
 						romanizationPromises.push(GenerateRomanization(syllable, lyrics))
+					}
+
+					if (vocalGroup.Background !== undefined) {
+						for(const backgroundVocal of vocalGroup.Background) {
+							for(const syllable of backgroundVocal.Syllables) {
+								romanizationPromises.push(GenerateRomanization(syllable, lyrics))
+							}
+						}
 					}
 				}
 			}
@@ -291,6 +309,10 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 							)
 						}
 					}
+				}
+
+				if (vocalTimes.length === 0) {
+					return
 				}
 
 				// First check if our first vocal-group needs an interlude before it

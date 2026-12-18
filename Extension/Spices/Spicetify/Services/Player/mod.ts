@@ -11,8 +11,7 @@ import { Defer, Timeout } from "@Universal/Modules/Scheduler.ts"
 import {
 	GlobalMaid,
 	OnSpotifyReady,
-	SpotifyPlayer, SpotifyPlatform, SpotifyURI, SpotifyRequestBuilder,
-	GetSpotifyAccessToken
+	SpotifyPlayer, SpotifyPlatform, SpotifyURI, SpotifyRequestBuilder
 } from "../Session.ts"
 import { GetExpireStore } from '../Cache.ts'
 
@@ -21,6 +20,7 @@ import {
 	TransformProviderLyrics,
 	type ProviderLyrics, type TransformedLyrics, type RomanizedLanguage
 } from "./LyricUtilities.ts"
+import { FetchLyricsForTrack, type TrackQueryMetadata } from "./LyricsProviders.ts"
 
 // Re-export some useful types
 export type { RomanizedLanguage, TransformedLyrics }
@@ -293,7 +293,7 @@ const LoadSongDetails = () => {
 				SongDetails = {
 					IsLocal: false,
 
-					ISRC: trackInformation.external_id.find(entry => entry.type === "isrc")!.id,
+					ISRC: trackInformation.external_id?.find(entry => entry.type === "isrc")?.id ?? "",
 					Name: transformedName,
 					Artists: trackInformation.artist.map(
 						artist => (
@@ -324,12 +324,36 @@ const LoadSongDetails = () => {
 				SongDetailsLoadedSignal.Fire()
 			}
 		)
+		.catch(
+			error => {
+				console.warn("[BeautifulLyrics] Failed to load detailed track info, falling back to player item:", error)
+				if (Song !== songAtUpdate) {
+					return
+				}
+
+				const item = SpotifyPlayer.data?.item
+				if (item !== undefined) {
+					let transformedName = item.name
+					for (const filter of SongNameFilters) {
+						transformedName = transformedName.replace(filter, "")
+					}
+					SongDetails = {
+						IsLocal: true,
+						Name: transformedName,
+						Album: item.album?.name ?? "",
+						Artists: item.artists?.map(artist => artist.name)
+					}
+				}
+				HaveSongDetailsLoaded = true
+				SongDetailsLoadedSignal.Fire()
+			}
+		)
 	}
 }
 
 // Handle our Lyrics
 const ProviderLyricsStore = GetExpireStore<ProviderLyrics | false>(
-	"Player_ProviderLyrics", 3,
+	"Player_ProviderLyrics", 4,
 	{
 		Duration: 1,
 		Unit: "Months"
@@ -337,7 +361,7 @@ const ProviderLyricsStore = GetExpireStore<ProviderLyrics | false>(
 	true
 )
 const TransformedLyricsStore = GetExpireStore<TransformedLyrics | false>(
-	"Player_TransformedLyrics", 3,
+	"Player_TransformedLyrics", 5,
 	{
 		Duration: 1,
 		Unit: "Months"
@@ -347,13 +371,13 @@ const TransformedLyricsStore = GetExpireStore<TransformedLyrics | false>(
 
 export let SongLyrics: (TransformedLyrics | undefined) = undefined
 export let HaveSongLyricsLoaded: boolean = false
-const LoadSongLyrics = () => {
+const LoadSongLyrics = (trackQuery?: TrackQueryMetadata) => {
 	// Remove our prior lyric state
 	HaveSongLyricsLoaded = false, SongLyrics = undefined
 
 	// Check if we can even possibly have lyrics
 	const songAtUpdate = Song
-	if ((songAtUpdate === undefined) || (songAtUpdate.Type !== "Streamed")) {
+	if ((songAtUpdate === undefined) || (songAtUpdate.Type !== "Streamed") || (trackQuery === undefined)) {
 		HaveSongLyricsLoaded = true
 		SongLyricsLoadedSignal.Fire()
 		return
@@ -364,52 +388,17 @@ const LoadSongLyrics = () => {
 		// First determine if we have our lyrics stored already
 		ProviderLyricsStore.GetItem(songAtUpdate.Id)
 		.then(
-			providerLyrics => {
-				if (providerLyrics === undefined) { // Otherwise, get our lyrics
-					return (
-						(
-							GetSpotifyAccessToken()
-							.then(
-								accessToken => fetch(
-									`https://beautiful-lyrics.socalifornian.live/lyrics/${encodeURIComponent(songAtUpdate.Id)}`,
-									// `http://localhost:8787/lyrics/${encodeURIComponent(songAtUpdate.Id)}`,
-									{
-										method: "GET",
-										headers: {
-											Authorization: `Bearer ${accessToken}`
-										}
-									}
-								)
-							)
-							.then(
-								(response) => {
-									if (response.ok === false) {
-										throw `Failed to load Lyrics for Track (${
-											songAtUpdate.Id
-										}), Error: ${response.status} ${response.statusText}`
-									}
-				
-									return response.text()
-								}
-							)
-							.then(
-								text => {
-									if (text.length === 0) {
-										return undefined
-									} else {
-										return JSON.parse(text)
-									}
-								}
-							)
-						)
-						.then(
-							(providerLyrics) => {
-								const lyrics = (providerLyrics ?? false)
-								ProviderLyricsStore.SetItem(songAtUpdate.Id, lyrics)
-								return lyrics
-							}
-						)
-					)
+			async providerLyrics => {
+				if (providerLyrics === undefined) {
+					const result = await FetchLyricsForTrack(trackQuery)
+					if (result.lyrics !== undefined) {
+						await ProviderLyricsStore.SetItem(songAtUpdate.Id, result.lyrics)
+						return result.lyrics
+					}
+					if (result.cacheableMiss) {
+						await ProviderLyricsStore.SetItem(songAtUpdate.Id, false)
+					}
+					return false as const
 				} else {
 					return providerLyrics
 				}
@@ -434,8 +423,10 @@ const LoadSongLyrics = () => {
 						)
 						.then(
 							transformedLyrics => {
-								// Save our information
-								TransformedLyricsStore.SetItem(songAtUpdate.Id, transformedLyrics)
+								// Save our information (only cache when we actually have lyrics or a definitive false)
+								if ((transformedLyrics !== false) || (storedProviderLyrics === false)) {
+									TransformedLyricsStore.SetItem(songAtUpdate.Id, transformedLyrics)
+								}
 
 								// Now return our information
 								return (transformedLyrics || undefined)
@@ -456,6 +447,17 @@ const LoadSongLyrics = () => {
 
 				// Update our lyrics
 				SongLyrics = transformedLyrics, HaveSongLyricsLoaded = true
+				SongLyricsLoadedSignal.Fire()
+			}
+		)
+		.catch(
+			error => {
+				console.warn("[BeautifulLyrics] Failed to load song lyrics:", error)
+				if (Song !== songAtUpdate) {
+					return
+				}
+
+				SongLyrics = undefined, HaveSongLyricsLoaded = true
 				SongLyricsLoadedSignal.Fire()
 			}
 		)
@@ -599,7 +601,18 @@ OnSpotifyReady.then(
 				// Load our song details AND lyrics
 				HasIsLikedLoaded = false
 				LoadSongDetails()
-				LoadSongLyrics()
+				LoadSongLyrics(
+					(Song?.Type === "Streamed")
+					? {
+						trackId: Song.Id,
+						title: track.name,
+						artists: track.artists?.map(artist => artist.name) ?? [],
+						album: track.album?.name,
+						durationSeconds: Song.Duration,
+						coverArtUrl: Song.CoverArt.Big
+					}
+					: undefined
+				)
 
 				// Fire our events
 				SongChangedSignal.Fire()
@@ -612,14 +625,14 @@ OnSpotifyReady.then(
 					(SongContext === undefined)
 					|| (SongContext.Uri !== SpotifyPlayer.data.context.uri)
 				) {
-					const contextMetadata = SpotifyPlayer.data.context.metadata as unknown as {
-						context_description: string;
-						image_url: string;
+					const contextMetadata = (SpotifyPlayer.data.context.metadata ?? {}) as unknown as {
+						context_description?: string;
+						image_url?: string;
 					}
 					const baseSongContext = {
 						Uri: SpotifyPlayer.data.context.uri,
 						CoverArt: ((contextMetadata.image_url === "") ? undefined : contextMetadata.image_url),
-						Description: contextMetadata.context_description
+						Description: contextMetadata.context_description ?? ""
 					}
 
 					if (baseSongContext.Uri === "spotify:internal:local-files") {

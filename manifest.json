@@ -6,7 +6,8 @@
 		"main": "./Extension/Builds/Release/beautiful-lyrics.mjs",
 		"readme": "README.md",
 		"authors": [
-			{ "name": "SoCalifornian", "url": "https://github.com/surfbryce" }
+			{ "name": "SoCalifornian", "url": "https://github.com/surfbryce" },
+			{ "name": "MF-Rozi", "url": "https://github.com/MF-Rozi" }
 		],
 		"tags": [
 			"lyrics",

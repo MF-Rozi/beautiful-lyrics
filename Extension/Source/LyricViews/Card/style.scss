@@ -73,7 +73,7 @@
 			vertical-align: middle;
 			transform: translate3d(0px, 0px, 0px);
 
-			color: var(--text-base, #000000);
+			color: var(--text-base, #ffffff);
 			font-size: 0.875rem;
 			font-weight: 700;
 			font-family: var(--font-family, CircularSp, CircularSp-Arab, CircularSp-Hebr, CircularSp-Cyrl, CircularSp-Grek, CircularSp-Deva, var(--fallback-fonts, sans-serif));
@@ -124,7 +124,7 @@
 		flex: 1;
 		-webkit-box-flex: 1;
 
-		font-family: CircularSpTitle, CircularSpTitle-Tall, CircularSp-Arab, CircularSp-Hebr, CircularSp-Cyrl, CircularSp-Grek, CircularSp-Deva, var(--fallback-fonts, sans-serif);
+		font-family: "BeautifulLyrics", var(--encore-title-font-stack, var(--encore-body-font-stack, sans-serif));
 		font-size: 1.5rem;
 		line-height: 2.5rem;
 

@@ -1,8 +1,24 @@
+@font-face {
+	font-family: "BeautifulLyrics";
+	src: url("/fonts/SpotifyMixUI-Regular.woff2") format("woff2");
+	font-weight: 400 500;
+	font-style: normal;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: "BeautifulLyrics";
+	src: url("/fonts/SpotifyMixUI-Bold.woff2") format("woff2");
+	font-weight: 600 700;
+	font-style: normal;
+	font-display: swap;
+}
+
 body:has(.SliderBar.Active) {
 	cursor: pointer;
 }
 
-.Root__right-sidebar:has(.main-nowPlayingView-section, canvas) {
+.Root__right-sidebar:has(.main-nowPlayingView-section, [data-npv-root], canvas) {
 	--background-tint: color-mix(
 		in srgb,
 		rgb(var(--spice-rgb-selected-row)) 7%,
@@ -10,6 +26,7 @@ body:has(.SliderBar.Active) {
 	);
 	--spice-card: var(--background-tint);
 	--background-tinted-base: var(--background-tint);
+	--section-background-base: var(--background-tint);
 
 	.main-nowPlayingView-content {
 		background: transparent;
@@ -20,13 +37,29 @@ body:has(.SliderBar.Active) {
 	}
 
 	.BeautifulLyricsBackground {
-		div[data-overlayscrollbars-viewport], div[data-overlayscrollbars-viewport] > div {
+		background: transparent !important;
+
+		&::before {
+			background: transparent !important;
+		}
+
+		[data-npv-root],
+		div[data-overlayscrollbars-viewport],
+		div[data-overlayscrollbars-viewport] > div {
 			background: transparent !important;
 		}
 	}
 
-	.BeautifulLyricsBackground div:has(> video) {
+	.BeautifulLyricsBackground div:has(> video),
+	.BeautifulLyricsBackground [data-canvas-surface] {
 		mask: linear-gradient(
+			180deg,
+			transparent 0,
+			transparent 0px, black 0px,
+			black 70%, transparent 100%,
+			transparent
+		);
+		-webkit-mask: linear-gradient(
 			180deg,
 			transparent 0,
 			transparent 0px, black 0px,
@@ -37,6 +70,10 @@ body:has(.SliderBar.Active) {
 		video {
 			filter: opacity(0.75) brightness(0.5);
 		}
+	}
+
+	.BeautifulLyricsBackground [data-canvas-surface] > div:has(> div + div + div) {
+		opacity: 0.35;
 	}
 
 	.BeautifulLyricsBackground .main-nowPlayingView-coverArtContainer div:has(video) {
@@ -77,7 +114,8 @@ body:has(.SliderBar.Active) {
 // Improves scroll-bar
 .os-host:has(.BeautifulLyricsBackground),
 #lyrics-cinema,
-.Root__main-view:has(.BeautifulLyricsBackground) {
+.Root__main-view:has(.BeautifulLyricsBackground),
+.Root__right-sidebar:has(.BeautifulLyricsBackground) {
 	.os-scrollbar {
 		padding: 5px;
 
@@ -120,6 +158,7 @@ body:has(.SliderBar.Active) {
 		pointer-events: none;
 		overflow: hidden;
 		border-radius: var(--section-border-radius, 8px);
+		z-index: 0;
 
 		filter: saturate(1.5) brightness(0.8); // Blur-related
 	}

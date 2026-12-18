@@ -13,7 +13,6 @@ import PostCSS from "npm:postcss@8.4.38"
 import AutoPrefixer from "npm:autoprefixer@10.4.19"
 import CSSNano from "npm:cssnano@6.1.2"
 import CSSAdvancedNanoPreset from "npm:cssnano-preset-advanced@6.1.2"
-console.log("HELLO!")
 // Helper functions
 const WriteTextFile = (path: string, contents: string): Promise<void> => {
 	return (
@@ -183,7 +182,7 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 				plugins,
 	
 				platform: "browser",
-				format: "esm",
+				format: ((bundleType === "Offline") ? "iife" : "esm"),
 				bundle: true,
 				sourcemap: ((buildDirectory === undefined) ? false : "linked"),
 				minify: applyOptimizations,
@@ -211,8 +210,8 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 						{
 							const style = document.createElement("style")
 							style.id = "${BuildName}"
-							style.textContent = \`${css.replace(/`/g, '\\`')}\`
-							document.body.appendChild(style)
+							style.textContent = ${JSON.stringify(css)}
+							;(document.head || document.body || document.documentElement).appendChild(style)
 						};
 					`
 

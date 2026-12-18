@@ -77,6 +77,21 @@ export const IsLanguageRomanized = (language: RomanizedLanguage): boolean => {
 // Handle applying our dynamic-background
 const BackgroundClassName = "BeautifulLyricsBackground"
 
+const PlaceholderCoverArtSvg = `
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fff04d"/>
+      <stop offset="45%" stop-color="#ff6e30"/>
+      <stop offset="100%" stop-color="#d61c4e"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <path fill="#fff" d="M202 184v117.5a42 42 0 1 0 24 38V218h104v83.5a42 42 0 1 0 24 38V184H202zm-18 175.5a18 18 0 1 1 0-36 18 18 0 0 1 0 36zm128 0a18 18 0 1 1 0-36 18 18 0 0 1 0 36z"/>
+</svg>
+`.trim()
+const PlaceholderCoverArtDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(PlaceholderCoverArtSvg)}`
+
 export const GetCoverArtForSong = (): [string, (number | undefined)] => {
 	// DJ is ALWAYS guaranteed to have a cover-art
 	if (Song?.Type === "DJ") {
@@ -97,7 +112,7 @@ export const GetCoverArtForSong = (): [string, (number | undefined)] => {
 	)
 	if (coverArt === undefined) {
 		return [
-			"https://images.socalifornian.live/SongPlaceholderFull.png",
+			PlaceholderCoverArtDataUri,
 			(75 + ((360 - 75) * seedrandom(Song?.Uri)()))
 		]
 	} else {
@@ -109,48 +124,55 @@ export const GetCoverArtForSong = (): [string, (number | undefined)] => {
 let Blurred_CovertArt: OffscreenCanvas
 const CoverArtBlurred = new Signal()
 const GenerateBlurredCoverArt = async () => {
-	const [coverArt, placeholderHueShift] = GetCoverArtForSong()
+	try {
+		const [coverArt, placeholderHueShift] = GetCoverArtForSong()
 
-	const image = new Image()
-	image.src = coverArt
-	await image.decode()
+		const image = new Image()
+		image.src = coverArt
+		await image.decode()
 
-	const originalSize = Math.min(image.width, image.height) // Crop to a square
-	const blurExtent = Math.ceil(3 * 40) // Blur spread extent
+		const originalSize = Math.min(image.width, image.height) // Crop to a square
+		if (originalSize <= 0) {
+			return
+		}
+		const blurExtent = Math.ceil(3 * 40) // Blur spread extent
 
-	// Create a square canvas to crop the image into a circle
-	const circleCanvas = new OffscreenCanvas(originalSize, originalSize)
-	const circleCtx = circleCanvas.getContext('2d')!
+		// Create a square canvas to crop the image into a circle
+		const circleCanvas = new OffscreenCanvas(originalSize, originalSize)
+		const circleCtx = circleCanvas.getContext('2d')!
 
-	// Create circular clipping mask
-	circleCtx.beginPath()
-	circleCtx.arc(originalSize / 2, originalSize / 2, originalSize / 2, 0, Math.PI * 2)
-	circleCtx.closePath()
-	circleCtx.clip()
+		// Create circular clipping mask
+		circleCtx.beginPath()
+		circleCtx.arc(originalSize / 2, originalSize / 2, originalSize / 2, 0, Math.PI * 2)
+		circleCtx.closePath()
+		circleCtx.clip()
 
-	// Draw the original image inside the circular clip
-	circleCtx.drawImage(
-		image,
-		((image.width - originalSize) / 2), ((image.height - originalSize) / 2),
-		originalSize, originalSize,
-		0, 0,
-		originalSize, originalSize
-	)
+		// Draw the original image inside the circular clip
+		circleCtx.drawImage(
+			image,
+			((image.width - originalSize) / 2), ((image.height - originalSize) / 2),
+			originalSize, originalSize,
+			0, 0,
+			originalSize, originalSize
+		)
 
-	// Expand canvas to accommodate blur effect
-	const padding = (blurExtent * 1.5)
-	const expandedSize = originalSize + padding
-	const blurredCanvas = new OffscreenCanvas(expandedSize, expandedSize)
-	const blurredCtx = blurredCanvas.getContext('2d')!
+		// Expand canvas to accommodate blur effect
+		const padding = (blurExtent * 1.5)
+		const expandedSize = originalSize + padding
+		const blurredCanvas = new OffscreenCanvas(expandedSize, expandedSize)
+		const blurredCtx = blurredCanvas.getContext('2d')!
 
-	blurredCtx.filter = `hue-rotate(${placeholderHueShift ?? 0}deg) blur(${40}px)`
+		blurredCtx.filter = `hue-rotate(${placeholderHueShift ?? 0}deg) blur(${40}px)`
 
-	// Draw the cropped circular image in the center of the expanded canvas
-	blurredCtx.drawImage(circleCanvas, (padding / 2), (padding / 2))
+		// Draw the cropped circular image in the center of the expanded canvas
+		blurredCtx.drawImage(circleCanvas, (padding / 2), (padding / 2))
 
-	if (GetCoverArtForSong()[0] === coverArt) {
-		Blurred_CovertArt = blurredCanvas
-		CoverArtBlurred.Fire()
+		if (GetCoverArtForSong()[0] === coverArt) {
+			Blurred_CovertArt = blurredCanvas
+			CoverArtBlurred.Fire()
+		}
+	} catch (error) {
+		console.warn("[BeautifulLyrics] Failed to generate blurred cover art:", error)
 	}
 }
 GenerateBlurredCoverArt()

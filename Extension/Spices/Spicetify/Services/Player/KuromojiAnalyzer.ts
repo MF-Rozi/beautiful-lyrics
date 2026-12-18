@@ -8,20 +8,25 @@ const Kuromoji = (ImportedKuromoji as unknown as typeof KuromojiType)
 
 // Export our Kuromoji Analyzer (required format so we can be passed into Kuroshiro)
 let Analyzer: (Tokenizer<IpadicFeatures> | undefined)
+let InitPromise: (Promise<void> | undefined)
 export const init = (): Promise<void> => {
 	if (Analyzer !== undefined) {
 		return Promise.resolve()
 	}
+	if (InitPromise !== undefined) {
+		return InitPromise
+	}
 
-	return new Promise(
+	InitPromise = new Promise<void>(
 		(resolve, reject) => {
 			Kuromoji.builder(
 				{
-					dicPath: "https://kuromoji.socalifornian.live"
+					dicPath: "https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict"
 				}
 			).build(
 				(error, analyzer) => {
 					if (error) {
+						InitPromise = undefined
 						return reject(error)
 					}
 
@@ -31,6 +36,7 @@ export const init = (): Promise<void> => {
 			)
 		}
 	)
+	return InitPromise
 }
 export const parse = (text = ""): Promise<IpadicFeatures[]> => {
 	if ((text.trim() === "") || (Analyzer === undefined)) {

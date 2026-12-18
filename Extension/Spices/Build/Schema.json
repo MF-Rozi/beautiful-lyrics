@@ -52,6 +52,19 @@
 					"type": "object",
 					"properties": {
 						"Type": {
+							"description": "Bundles a self-contained single-file extension without an external auto-updater host",
+							"type": "string",
+							"enum": ["SelfContained"],
+							"readOnly": true
+						}
+					},
+					"required": ["Type"],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"Type": {
 							"description": "Uses a specified Host to get the Release",
 							"type": "string",
 							"enum": ["Hosted"],

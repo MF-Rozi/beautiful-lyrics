@@ -14,7 +14,7 @@ import { Application, Status } from "jsr:@oak/oak@16.0.0"
 import { ToggleExtension, Apply, RemoveExtension } from "../Spicetify/Terminal.ts"
 
 // Build Imports
-import { SpicetifyEntryPoint, SpicetifyEntryPointPath } from "../Build/BuildDetails.ts"
+import { SpicetifyEntryPoint, GetSpicetifyEntryPointPath } from "../Build/BuildDetails.ts"
 import Bundle from "../Build/Bundle.ts"
 
 // Web-Module Imports
@@ -210,7 +210,7 @@ export default async function() {
 
 		// Now create our new file with the placeholder port updated to the actual port 
 		await Deno.writeTextFile(
-			SpicetifyEntryPointPath,
+			await GetSpicetifyEntryPointPath(),
 			autoUpdateTemplate.replace("-1", options.port.toString())
 		)
 
@@ -253,7 +253,7 @@ export default async function() {
 						)
 
 						// Just rebuild since we already have the extension toggled
-						await Deno.writeTextFile(SpicetifyEntryPointPath, (await Bundle({ Type: "Offline" })) as string)
+						await Deno.writeTextFile(await GetSpicetifyEntryPointPath(), (await Bundle({ Type: "Offline" })) as string)
 						await Apply(true)
 					} else {
 						// Display that we are starting the process of unapplying the extension

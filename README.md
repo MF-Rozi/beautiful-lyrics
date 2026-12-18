@@ -1,6 +1,6 @@
 # Beautiful Lyrics
 
-> Revived self-contained fork of [surfbryce/beautiful-lyrics](https://github.com/surfbryce/beautiful-lyrics) — works directly out of the box with no external backend server required.
+> Revived self-contained fork of [surfbryce/beautiful-lyrics](https://github.com/surfbryce/beautiful-lyrics) — no self-hosted or dead `socalifornian.live` backend server required. Lyrics and Japanese romanization dictionaries are fetched directly from external APIs at runtime (see below).
 
 ![Thumbnail](./Marketing/Marketplace/Thumbnail.gif)
 
@@ -12,9 +12,11 @@ If you don't have Premium, Spotify won't give you any lyrics.
 Beautiful Lyrics provides Lyrics to _EVERYONE_ for **FREE**.
 Beautiful Lyrics supports **Karaoke** (syllable-level), **Line**, and **Static** synced lyrics with
 additional features like **Background Vocals** and **Side Vocals**, fetched client-side via:
-1. **LyricsPlus** (Apple Music TTML syllable-level karaoke)
-2. **LRCLIB** (word-synced YAML, LRC, and plain lyrics)
-3. **Spotify** (`color-lyrics` fallback)
+1. **LyricsPlus** (`lyricsplus.binimum.org` — Apple Music TTML syllable-level karaoke)
+2. **LRCLIB** (`lrclib.net` — word-synced YAML, LRC, and plain lyrics)
+3. **Spotify** (`color-lyrics` fallback via `spclient.wg.spotify.com`)
+
+Japanese romanization downloads Kuromoji morphological dictionaries at runtime from `cdn.jsdelivr.net` (`kuromoji@0.1.2`). Chinese (Pinyin) and Korean romanization run locally in the bundle. No `socalifornian.live` backend server is needed.
 
 ## Fullscreen for EVERYONE
 Did you know _Spotify doesn't give its fullscreen mode to non-premium users_?
@@ -47,6 +49,8 @@ If you're a fan of **Chinese, Japanese, or Korean songs** and want to see the ly
 Requires [Deno](https://deno.land/):
 ```bash
 cd Extension
-~/.deno/bin/deno task release
+deno task release
 ```
+(If `deno` is not on your `PATH`, run `~/.deno/bin/deno task release` instead.)
+
 This outputs the self-contained bundle to `Extension/Builds/Release/beautiful-lyrics.mjs`.

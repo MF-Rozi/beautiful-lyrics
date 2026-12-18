@@ -73,15 +73,21 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 
 	// Setup all our plugins
 	const plugins: esbuild.Plugin[] = []
-	const rawCSS: string[] = []
+	const compiledCSS = new Map<string, string>()
 	{
 		plugins.push(...denoPlugins({ configPath: resolve(Deno.cwd(), "./deno.json") }))
 
 		const postCSSProcessor = PostCSS(
-			[
-				applyOptimizations ? CSSNano({preset: CSSAdvancedNanoPreset(), plugins: [AutoPrefixer]})
-				: AutoPrefixer
-			]
+			applyOptimizations
+				? [
+					AutoPrefixer,
+					CSSNano({
+						preset: CSSAdvancedNanoPreset({
+							discardUnused: { fontFace: false },
+						}),
+					}),
+				]
+				: [AutoPrefixer]
 		)
 		const absoluteSourcePath = resolve("./Source")
 		plugins.splice(
@@ -106,6 +112,7 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 							namespace: SCSSInlineStyleNamespace
 						},
 						args => {
+							const relativePath = relative(absoluteSourcePath, args.path).replaceAll("\\", "/")
 							buildPromises.push(
 								SASSCompile(args.path)
 								.then(
@@ -116,7 +123,7 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 										)
 									)
 								)
-								.then(result => rawCSS.push(FormatCSSFile(relative(absoluteSourcePath, args.path), result.css)))
+								.then(result => compiledCSS.set(relativePath, FormatCSSFile(relativePath, result.css)))
 							)
 
 							return {
@@ -146,6 +153,7 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 							namespace: CSSInlineStyleNamespace
 						},
 						args => {
+							const relativePath = relative(absoluteSourcePath, args.path).replaceAll("\\", "/")
 							buildPromises.push(
 								Deno.readTextFile(args.path)
 								.then(
@@ -156,7 +164,7 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 										)
 									)
 								)
-								.then(result => rawCSS.push(FormatCSSFile(relative(absoluteSourcePath, args.path), result.css)))
+								.then(result => compiledCSS.set(relativePath, FormatCSSFile(relativePath, result.css)))
 							)
 						
 							return {
@@ -192,6 +200,13 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 		)
 	)
 
+	const getSortedCSS = (): string => (
+		Array.from(compiledCSS.entries())
+		.sort(([pathA], [pathB]) => (pathA < pathB ? -1 : pathA > pathB ? 1 : 0))
+		.map(([, css]) => css)
+		.join("\n")
+	)
+
 	// Now wait for everything to finish
 	if (buildDirectory === undefined) {
 		return (
@@ -205,11 +220,15 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 					const code = buildResult.outputFiles![0].text
 
 					// Now compile all our CSS into a single string and create the injection code
-					const css = rawCSS.join("\n")
+					const css = getSortedCSS()
 					const cssInjectionCode = `
 						{
+							let existingStyle
+							while ((existingStyle = document.getElementById(${JSON.stringify(BuildName)})) !== null) {
+								existingStyle.remove()
+							}
 							const style = document.createElement("style")
-							style.id = "${BuildName}"
+							style.id = ${JSON.stringify(BuildName)}
 							style.textContent = ${JSON.stringify(css)}
 							;(document.head || document.body || document.documentElement).appendChild(style)
 						};
@@ -223,7 +242,7 @@ export default async (bundleConfiguration: BundleConfiguration = {}): Promise<un
 	} else {
 		return (
 			Promise.all(buildPromises)
-			.then(_ => WriteTextFile(join(buildDirectory, `bundle@${versionIdentifier}.css`), rawCSS.join("\n")))
+			.then(_ => WriteTextFile(join(buildDirectory, `bundle@${versionIdentifier}.css`), getSortedCSS()))
 		)
 	}
 }

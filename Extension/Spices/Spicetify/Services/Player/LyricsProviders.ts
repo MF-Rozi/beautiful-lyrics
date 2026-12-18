@@ -86,16 +86,27 @@ type LyricsFileLine = {
 
 type LyricsFileDocument = {
 	lines?: LyricsFileLine[];
+	plain?: string;
+}
+
+type SpotifyColorLyricsSyllable = {
+	startTimeMs?: string;
+	endTimeMs?: string;
+	numChars?: number;
+	words?: string;
+}
+
+type SpotifyColorLyricsLine = {
+	startTimeMs?: string;
+	endTimeMs?: string;
+	words?: string;
+	syllables?: SpotifyColorLyricsSyllable[];
 }
 
 type SpotifyColorLyricsResponse = {
 	lyrics?: {
 		syncType?: "LINE_SYNCED" | "UNSYNCED" | "SYLLABLE_SYNCED" | string;
-		lines?: Array<{
-			startTimeMs?: string;
-			endTimeMs?: string;
-			words?: string;
-		}>;
+		lines?: SpotifyColorLyricsLine[];
 	};
 }
 
@@ -109,8 +120,17 @@ const TitleCleanupFilters = [
 	/\s*\[(?:feat\.|ft\.|with)\s+[^\]]+\]/i
 ]
 const CjkOnlyRegex = /^[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]+$/
+const ExplicitCreditHeaderRegex = /^(?:作词|作曲|编曲|混音|制作|词|曲|lyricist|composer|arranger|producer)\s*[:：]/i
 
 // Helpers
+const IsFiniteNumber = (value: unknown): value is number => (
+	(typeof value === "number") && Number.isFinite(value)
+)
+
+const IsTransientHttpStatus = (status: number): boolean => (
+	(status === 408) || (status === 425) || (status === 429) || (status >= 500)
+)
+
 const CleanTrackTitle = (title: string): string => {
 	let cleaned = title.trim()
 	for (const filter of TitleCleanupFilters) {
@@ -119,46 +139,198 @@ const CleanTrackTitle = (title: string): string => {
 	return (cleaned.trim() || title.trim())
 }
 
+const NormalizeMatchText = (text: string): string => (
+	text
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}\s]+/gu, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+)
+
+const ComputeTextSimilarity = (a: string, b: string): number => {
+	const normA = NormalizeMatchText(a)
+	const normB = NormalizeMatchText(b)
+	if ((normA.length === 0) || (normB.length === 0)) {
+		return 0
+	}
+	if (normA === normB) {
+		return 1
+	}
+	if (normA.includes(normB) || normB.includes(normA)) {
+		const ratio = (Math.min(normA.length, normB.length) / Math.max(normA.length, normB.length))
+		return (0.7 + (0.3 * ratio))
+	}
+	const tokensA = new Set(normA.split(" "))
+	const tokensB = new Set(normB.split(" "))
+	let intersection = 0
+	for (const token of tokensA) {
+		if (tokensB.has(token)) {
+			intersection += 1
+		}
+	}
+	const union = (tokensA.size + tokensB.size - intersection)
+	return (union > 0) ? (intersection / union) : 0
+}
+
+const ParsePlainLyrics = (plainText: string): (ProviderLyrics | undefined) => {
+	const lines = plainText
+		.split(/\r?\n/)
+		.map(line => line.trim())
+		.filter(line => line.length > 0)
+		.map(Text => ({ Text }))
+
+	if (lines.length === 0) {
+		return undefined
+	}
+
+	return {
+		Type: "Static",
+		Lines: lines
+	}
+}
+
+const RaceWithAbort = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+	if (signal === undefined) {
+		return promise
+	}
+	if (signal.aborted) {
+		promise.catch(() => {})
+		return Promise.reject(signal.reason ?? new Error("Aborted"))
+	}
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => {
+			promise.catch(() => {})
+			reject(signal.reason ?? new Error("Aborted"))
+		}
+		signal.addEventListener("abort", onAbort, { once: true })
+		promise.then(
+			value => {
+				signal.removeEventListener("abort", onAbort)
+				resolve(value)
+			},
+			error => {
+				signal.removeEventListener("abort", onAbort)
+				reject(error)
+			}
+		)
+	})
+}
+
 const FetchJsonWithTimeout = async <T>(
 	url: string,
-	timeoutMs: number = RequestTimeoutMs
-): Promise<{ status: number; data?: T; networkError?: boolean }> => {
+	timeoutMs: number = RequestTimeoutMs,
+	parentSignal?: AbortSignal
+): Promise<{ status: number; data?: T; networkError?: boolean; aborted?: boolean }> => {
+	if (parentSignal?.aborted) {
+		return { status: 0, networkError: true, aborted: true }
+	}
+
 	const controller = new AbortController()
-	const timer = setTimeout(() => controller.abort(), timeoutMs)
+	const onParentAbort = () => controller.abort(parentSignal?.reason)
+	if (parentSignal !== undefined) {
+		parentSignal.addEventListener("abort", onParentAbort, { once: true })
+	}
+	const timer = setTimeout(() => controller.abort(new Error("Request timeout")), timeoutMs)
 	try {
 		const response = await fetch(url, { signal: controller.signal })
 		if (!response.ok) {
-			return { status: response.status }
+			return IsTransientHttpStatus(response.status)
+				? { status: response.status, networkError: true }
+				: { status: response.status }
 		}
 		const text = await response.text()
 		if (text.trim().length === 0) {
 			return { status: response.status }
 		}
-		return { status: response.status, data: JSON.parse(text) as T }
+		try {
+			return { status: response.status, data: JSON.parse(text) as T }
+		} catch (parseError) {
+			console.warn("[BeautifulLyrics] Failed to parse JSON response from provider:", url, parseError)
+			return { status: response.status, networkError: true }
+		}
 	} catch (_) {
+		if (parentSignal?.aborted) {
+			return { status: 0, networkError: true, aborted: true }
+		}
 		return { status: 0, networkError: true }
 	} finally {
 		clearTimeout(timer)
+		if (parentSignal !== undefined) {
+			parentSignal.removeEventListener("abort", onParentAbort)
+		}
 	}
 }
 
 const MapTimedTokensToSyllables = (
 	tokens: Array<{ text: string; startMs: number; endMs: number }>
 ): SyllableMetadata[] => {
-	const nonEmpty = tokens.filter(token => token.text.trim().length > 0)
-	return nonEmpty.map((token, index) => {
+	const indexed: Array<{
+		trimmed: string;
+		startMs: number;
+		endMs: number;
+		hasTrailingSpace: boolean;
+		hasLeadingSpace: boolean;
+		hadSpaceAfter: boolean;
+	}> = []
+
+	for (const token of tokens) {
+		if ((typeof token.text !== "string") || !IsFiniteNumber(token.startMs)) {
+			continue
+		}
 		const trimmed = token.text.trim()
-		const hasTrailingSpace = /\s$/.test(token.text)
-		const isLast = (index === (nonEmpty.length - 1))
-		const isCjkToken = CjkOnlyRegex.test(trimmed)
+		if (trimmed.length === 0) {
+			if ((indexed.length > 0) && /\s/.test(token.text)) {
+				indexed[indexed.length - 1].hadSpaceAfter = true
+			}
+			continue
+		}
+		indexed.push({
+			trimmed,
+			startMs: token.startMs,
+			endMs: IsFiniteNumber(token.endMs) ? token.endMs : (token.startMs + 1),
+			hasTrailingSpace: /\s$/.test(token.text),
+			hasLeadingSpace: /^\s/.test(token.text),
+			hadSpaceAfter: false
+		})
+	}
+
+	const hasWordBoundaryWhitespace = indexed.some(
+		(token, index) => (index < (indexed.length - 1)) && (
+			token.hasTrailingSpace || token.hadSpaceAfter || indexed[index + 1].hasLeadingSpace
+		)
+	)
+
+	return indexed.map((token, index) => {
+		const next = indexed[index + 1]
 		const startTime = (token.startMs / 1000)
 		const endTime = (Math.max(token.endMs, token.startMs + 1) / 1000)
 
+		let isPartOfWord = false
+		if (next !== undefined) {
+			const separatedBySpace = (
+				token.hasTrailingSpace
+				|| token.hadSpaceAfter
+				|| next.hasLeadingSpace
+			)
+			if (separatedBySpace) {
+				isPartOfWord = false
+			} else if (CjkOnlyRegex.test(token.trimmed) && CjkOnlyRegex.test(next.trimmed)) {
+				// Avoid 0.3ch ::after gaps between adjacent CJK tokens in SyllableVocals/Lyrics.scss
+				isPartOfWord = true
+			} else if (hasWordBoundaryWhitespace) {
+				// Explicit whitespace marks word boundaries elsewhere in the line
+				isPartOfWord = true
+			} else {
+				// Trimmed word tokens without whitespace metadata keep word boundaries
+				isPartOfWord = false
+			}
+		}
+
 		return {
-			Text: trimmed,
+			Text: token.trimmed,
 			StartTime: startTime,
 			EndTime: endTime,
-			IsPartOfWord: (!hasTrailingSpace && !isLast && !isCjkToken)
+			IsPartOfWord: isPartOfWord
 		}
 	})
 }
@@ -169,22 +341,49 @@ const BuildSyllableVocal = (syllables: SyllableMetadata[]): SyllableVocal => ({
 	Syllables: syllables
 })
 
+const JoinSyllablesToText = (syllables: SyllableMetadata[]): string => {
+	let text = ""
+	for (let index = 0; index < syllables.length; index += 1) {
+		const syllable = syllables[index]
+		text += syllable.Text
+		if ((index < (syllables.length - 1)) && !syllable.IsPartOfWord) {
+			text += " "
+		}
+	}
+	return text
+}
+
 // Provider 1: LyricsPlus (Apple Music TTML syllable-level karaoke)
+const IsGroupSinger = (
+	singer: (string | undefined),
+	agents?: Record<string, LyricsPlusAgent>
+): boolean => {
+	if (singer === undefined) {
+		return false
+	}
+	const explicitType = agents?.[singer]?.type
+	if (explicitType !== undefined) {
+		return (explicitType === "group")
+	}
+	// Apple Music TTML commonly uses v1000/v2000 for group/chorus vocals when no explicit type is given
+	return /^v\d{4,}$/.test(singer)
+}
+
 const DeterminePrimarySinger = (data: LyricsPlusResponse): string => {
 	const agents = data.metadata?.agents
 	if (agents !== undefined) {
-		if (agents.v1 !== undefined) {
+		if ((agents.v1 !== undefined) && (agents.v1.type !== "group")) {
 			return "v1"
 		}
 		for (const [key, agent] of Object.entries(agents)) {
-			if (agent.type !== "group") {
+			if (agent?.type !== "group") {
 				return key
 			}
 		}
 	}
 
 	const firstLineSinger = data.lyrics?.find(
-		line => (line.element?.singer !== undefined) && (line.element.singer !== "v1000")
+		line => (line.element?.singer !== undefined) && !IsGroupSinger(line.element.singer, agents)
 	)?.element?.singer
 	return (firstLineSinger ?? "v1")
 }
@@ -197,14 +396,33 @@ const IsOppositeAlignedSinger = (
 	if ((singer === undefined) || (singer === primarySinger)) {
 		return false
 	}
-	if (agents?.[singer]?.type === "group") {
-		return false
-	}
-	// Apple Music TTML commonly uses v1000/v2000 for group/chorus vocals
-	if (/^v\d{4,}$/.test(singer)) {
+	if (IsGroupSinger(singer, agents)) {
 		return false
 	}
 	return true
+}
+
+const IsLyricsPlusMetadataLine = (line: LyricsPlusLine, index: number): boolean => {
+	const time = line.time
+	const duration = line.duration
+	// Skip TTML metadata credit lines injected at t~0 with tiny duration
+	if (
+		(line.element?.key === "")
+		&& IsFiniteNumber(duration) && (duration <= 100)
+		&& IsFiniteNumber(time) && (time < 1000)
+	) {
+		return true
+	}
+	// Only skip unambiguous top credit headers, never generic "A - B" or "A / B" lyric lines
+	if (
+		(index <= 1)
+		&& (line.element?.key === "")
+		&& IsFiniteNumber(time) && (time < 15000)
+		&& ExplicitCreditHeaderRegex.test((line.text ?? "").trim())
+	) {
+		return true
+	}
+	return false
 }
 
 const ParseLyricsPlusResponse = (
@@ -218,18 +436,14 @@ const ParseLyricsPlusResponse = (
 
 	const primarySinger = DeterminePrimarySinger(data)
 	const agents = data.metadata?.agents
+	const safeDurationSeconds = IsFiniteNumber(durationSeconds) ? Math.max(0, durationSeconds) : 0
 
 	if (data.type === "Word") {
 		const content: SyllableVocalSet[] = []
 
 		for (let index = 0; index < rawLines.length; index += 1) {
 			const line = rawLines[index]
-			// Skip TTML metadata credit lines injected at t~0 with tiny duration
-			if ((line.element?.key === "") && (line.duration <= 100) && (line.time < 1000)) {
-				continue
-			}
-			// Skip QQ Music title/artist/composer header banners at the top
-			if ((index <= 1) && (line.element?.key === "") && (line.time < 15000) && (/\s-\s|\//.test(line.text ?? ""))) {
+			if (!line || IsLyricsPlusMetadataLine(line, index)) {
 				continue
 			}
 
@@ -238,19 +452,51 @@ const ParseLyricsPlusResponse = (
 				continue
 			}
 
-			const leadTokens = rawSyllabus
-				.filter(s => !s.isBackground)
-				.map(s => ({ text: s.text, startMs: s.time, endMs: (s.time + Math.max(s.duration, 1)) }))
-			const bgTokens = rawSyllabus
-				.filter(s => s.isBackground === true)
-				.map(s => ({ text: s.text, startMs: s.time, endMs: (s.time + Math.max(s.duration, 1)) }))
+			const leadTokens: Array<{ text: string; startMs: number; endMs: number }> = []
+			const bgGroups: Array<Array<{ text: string; startMs: number; endMs: number }>> = []
+			let currentBgTokens: Array<{ text: string; startMs: number; endMs: number }> = []
+
+			for (const s of rawSyllabus) {
+				if (!s || (typeof s.text !== "string") || !IsFiniteNumber(s.time)) {
+					continue
+				}
+				const safeDuration = IsFiniteNumber(s.duration) ? Math.max(s.duration, 1) : 1
+				const token = {
+					text: s.text,
+					startMs: s.time,
+					endMs: (s.time + safeDuration)
+				}
+
+				if (s.isBackground === true) {
+					currentBgTokens.push(token)
+				} else if (token.text.trim().length === 0) {
+					// Keep whitespace inside an active background span without splitting it prematurely
+					if (currentBgTokens.length > 0) {
+						currentBgTokens.push(token)
+					} else {
+						leadTokens.push(token)
+					}
+				} else {
+					if (currentBgTokens.length > 0) {
+						bgGroups.push(currentBgTokens)
+						currentBgTokens = []
+					}
+					leadTokens.push(token)
+				}
+			}
+			if (currentBgTokens.length > 0) {
+				bgGroups.push(currentBgTokens)
+			}
 
 			let leadSyllables = MapTimedTokensToSyllables(leadTokens)
-			let bgSyllables = MapTimedTokensToSyllables(bgTokens)
+			let bgVocals = bgGroups
+				.map(group => MapTimedTokensToSyllables(group))
+				.filter(syllables => syllables.length > 0)
+				.map(syllables => BuildSyllableVocal(syllables))
 
-			if ((leadSyllables.length === 0) && (bgSyllables.length > 0)) {
-				leadSyllables = bgSyllables
-				bgSyllables = []
+			if ((leadSyllables.length === 0) && (bgVocals.length > 0)) {
+				leadSyllables = bgVocals[0].Syllables
+				bgVocals = bgVocals.slice(1)
 			}
 			if (leadSyllables.length === 0) {
 				continue
@@ -261,8 +507,8 @@ const ParseLyricsPlusResponse = (
 				OppositeAligned: IsOppositeAlignedSinger(line.element?.singer, primarySinger, agents),
 				Lead: BuildSyllableVocal(leadSyllables)
 			}
-			if (bgSyllables.length > 0) {
-				vocalSet.Background = [BuildSyllableVocal(bgSyllables)]
+			if (bgVocals.length > 0) {
+				vocalSet.Background = bgVocals
 			}
 			content.push(vocalSet)
 		}
@@ -282,37 +528,50 @@ const ParseLyricsPlusResponse = (
 	}
 
 	// Line-synced fallback from LyricsPlus
-	const content: LineVocal[] = []
+	const keptLines: Array<{
+		text: string;
+		startTime: number;
+		durationMs: number;
+		singer: (string | undefined);
+	}> = []
 	for (let index = 0; index < rawLines.length; index += 1) {
 		const line = rawLines[index]
+		if (!line || IsLyricsPlusMetadataLine(line, index)) {
+			continue
+		}
 		const text = (line.text ?? "").trim()
-		if (text.length === 0) {
-			continue
-		}
-		if ((line.element?.key === "") && (line.duration <= 100) && (line.time < 1000)) {
+		if ((text.length === 0) || !IsFiniteNumber(line.time)) {
 			continue
 		}
 
-		const startTime = (line.time / 1000)
-		const nextLine = rawLines[index + 1]
-		const endTime = (
-			(line.duration > 0) ? ((line.time + line.duration) / 1000)
-			: (nextLine !== undefined) ? (nextLine.time / 1000)
-			: Math.max(durationSeconds, startTime + 2)
-		)
-
-		content.push({
-			Type: "Vocal",
-			Text: text,
-			StartTime: startTime,
-			EndTime: Math.max(endTime, startTime + 0.05),
-			OppositeAligned: IsOppositeAlignedSinger(line.element?.singer, primarySinger, agents)
+		keptLines.push({
+			text,
+			startTime: (line.time / 1000),
+			durationMs: (IsFiniteNumber(line.duration) && (line.duration > 0)) ? line.duration : 0,
+			singer: line.element?.singer
 		})
 	}
 
-	if (content.length === 0) {
+	if (keptLines.length === 0) {
 		return undefined
 	}
+
+	const content: LineVocal[] = keptLines.map((line, index) => {
+		const nextLine = keptLines[index + 1]
+		const endTime = (
+			(line.durationMs > 0) ? (line.startTime + (line.durationMs / 1000))
+			: ((nextLine !== undefined) && (nextLine.startTime > line.startTime)) ? nextLine.startTime
+			: Math.max(safeDurationSeconds, line.startTime + 2)
+		)
+
+		return {
+			Type: "Vocal",
+			Text: line.text,
+			StartTime: line.startTime,
+			EndTime: Math.max(endTime, line.startTime + 0.05),
+			OppositeAligned: IsOppositeAlignedSinger(line.singer, primarySinger, agents)
+		}
+	})
 
 	return {
 		Type: "Line",
@@ -323,8 +582,9 @@ const ParseLyricsPlusResponse = (
 }
 
 const FetchFromLyricsPlus = async (
-	query: TrackQueryMetadata
-): Promise<{ lyrics?: ProviderLyrics; networkError?: boolean }> => {
+	query: TrackQueryMetadata,
+	signal?: AbortSignal
+): Promise<{ lyrics?: ProviderLyrics; networkError?: boolean; aborted?: boolean }> => {
 	const cleanTitle = CleanTrackTitle(query.title)
 	const artists = query.artists.map(a => a.trim()).filter(a => a.length > 0)
 	if ((cleanTitle.length === 0) || (artists.length === 0)) {
@@ -338,6 +598,9 @@ const FetchFromLyricsPlus = async (
 
 	let hadNetworkError = false
 	for (const artistQuery of artistCandidates) {
+		if (signal?.aborted) {
+			return { networkError: true, aborted: true }
+		}
 		const params = new URLSearchParams({
 			title: cleanTitle,
 			artist: artistQuery,
@@ -349,8 +612,12 @@ const FetchFromLyricsPlus = async (
 
 		const response = await FetchJsonWithTimeout<LyricsPlusResponse>(
 			`https://lyricsplus.binimum.org/v2/lyrics/get?${params.toString()}`,
-			6000
+			6000,
+			signal
 		)
+		if (response.aborted) {
+			return { networkError: true, aborted: true }
+		}
 		if (response.networkError) {
 			hadNetworkError = true
 			continue
@@ -368,14 +635,20 @@ const FetchFromLyricsPlus = async (
 
 // Provider 2: LRCLIB (word-synced YAML lyricsfile -> LRC syncedLyrics -> plainLyrics)
 const ParseLrcText = (lrc: string, durationSeconds: number): (ProviderLyrics | undefined) => {
+	const safeDurationSeconds = IsFiniteNumber(durationSeconds) ? Math.max(0, durationSeconds) : 0
 	let offsetSeconds = 0
 	const offsetMatch = lrc.match(/\[offset:\s*([+-]?\d+)\s*\]/i)
 	if (offsetMatch !== null) {
-		offsetSeconds = (Number(offsetMatch[1]) / 1000)
+		const offsetMs = Number(offsetMatch[1])
+		if (Number.isFinite(offsetMs)) {
+			// Per LRC spec, positive [offset:+500] shifts timestamps 500ms earlier
+			offsetSeconds = -(offsetMs / 1000)
+		}
 	}
 
 	const entries: Array<{ time: number; text: string }> = []
 	const timestampRegex = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g
+	const inlineTimestampRegex = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g
 
 	for (const rawLine of lrc.split(/\r?\n/)) {
 		const timestamps: number[] = []
@@ -398,7 +671,11 @@ const ParseLrcText = (lrc: string, durationSeconds: number): (ProviderLyrics | u
 			continue
 		}
 
-		const text = rawLine.replace(timestampRegex, "").trim()
+		const text = rawLine
+			.replace(timestampRegex, "")
+			.replace(inlineTimestampRegex, "")
+			.replace(/[ \t]{2,}/g, " ")
+			.trim()
 		for (const time of timestamps) {
 			entries.push({ time, text })
 		}
@@ -417,10 +694,10 @@ const ParseLrcText = (lrc: string, durationSeconds: number): (ProviderLyrics | u
 			continue
 		}
 
-		const nextEntry = entries[index + 1]
+		const nextEntry = entries.slice(index + 1).find(candidate => candidate.time > entry.time)
 		const endTime = (
 			(nextEntry !== undefined) ? Math.max(nextEntry.time, entry.time + 0.05)
-			: Math.max(durationSeconds, entry.time + 2)
+			: Math.max(safeDurationSeconds, entry.time + 2)
 		)
 
 		content.push({
@@ -448,6 +725,7 @@ const ParseLyricsFileYaml = (
 	yamlText: string,
 	durationSeconds: number
 ): (ProviderLyrics | undefined) => {
+	const safeDurationSeconds = IsFiniteNumber(durationSeconds) ? Math.max(0, durationSeconds) : 0
 	let parsed: LyricsFileDocument | null
 	try {
 		parsed = parseYAML(yamlText) as LyricsFileDocument | null
@@ -455,82 +733,137 @@ const ParseLyricsFileYaml = (
 		return undefined
 	}
 
-	if (!Array.isArray(parsed?.lines) || (parsed.lines.length === 0)) {
-		return undefined
-	}
+	const rawLines = Array.isArray(parsed?.lines) ? parsed.lines : []
+	if (rawLines.length > 0) {
+		// Inspect every line so we preserve line-only lines instead of silently dropping them in word mode
+		let hasWordTimedLine = false
+		let hasLineOnlyLine = false
+		const extractedLines: Array<{
+			syllables?: SyllableMetadata[];
+			text: string;
+			startMs?: number;
+			endMs?: number;
+		}> = []
 
-	const hasWordTiming = parsed.lines.some(line => Array.isArray(line.words) && (line.words.length > 0))
-	if (hasWordTiming) {
-		const content: SyllableVocalSet[] = []
-		for (const line of parsed.lines) {
-			if (!Array.isArray(line.words) || (line.words.length === 0)) {
+		for (const line of rawLines) {
+			if (!line || (typeof line !== "object")) {
 				continue
 			}
 
-			const tokens = line.words
-				.filter(w => (typeof w.text === "string") && (typeof w.start_ms === "number"))
-				.map(w => ({
-					text: w.text!,
-					startMs: w.start_ms!,
-					endMs: (typeof w.end_ms === "number") ? w.end_ms : (w.start_ms! + 100)
+			let syllables: SyllableMetadata[] | undefined
+			if (Array.isArray(line.words) && (line.words.length > 0)) {
+				const tokens = line.words
+					.filter(w => w && (typeof w.text === "string") && IsFiniteNumber(w.start_ms))
+					.map(w => ({
+						text: w.text!,
+						startMs: w.start_ms!,
+						endMs: IsFiniteNumber(w.end_ms) ? w.end_ms : (w.start_ms! + 100)
+					}))
+				const mapped = MapTimedTokensToSyllables(tokens)
+				if (mapped.length > 0) {
+					syllables = mapped
+				}
+			}
+
+			const rawText = (typeof line.text === "string") ? line.text.trim() : ""
+			if (syllables !== undefined) {
+				hasWordTimedLine = true
+				const startMs = IsFiniteNumber(line.start_ms)
+					? line.start_ms
+					: Math.round(syllables[0].StartTime * 1000)
+				const endMs = IsFiniteNumber(line.end_ms)
+					? line.end_ms
+					: Math.round(syllables[syllables.length - 1].EndTime * 1000)
+				extractedLines.push({
+					syllables,
+					text: (rawText.length > 0) ? rawText : JoinSyllablesToText(syllables),
+					startMs,
+					endMs
+				})
+			} else if (rawText.length > 0) {
+				const startMs = IsFiniteNumber(line.start_ms) ? line.start_ms : undefined
+				const endMs = IsFiniteNumber(line.end_ms) ? line.end_ms : undefined
+				if (startMs !== undefined) {
+					hasLineOnlyLine = true
+				}
+				extractedLines.push({
+					text: rawText,
+					startMs,
+					endMs
+				})
+			}
+		}
+
+		// Only return Syllable mode when every timed line actually has word timings (never drop line-only lyrics)
+		if (hasWordTimedLine && !hasLineOnlyLine) {
+			const content: SyllableVocalSet[] = extractedLines
+				.filter(line => line.syllables !== undefined)
+				.map(line => ({
+					Type: "Vocal" as const,
+					OppositeAligned: false,
+					Lead: BuildSyllableVocal(line.syllables!)
 				}))
 
-			const syllables = MapTimedTokensToSyllables(tokens)
-			if (syllables.length === 0) {
-				continue
-			}
-
-			content.push({
-				Type: "Vocal",
-				OppositeAligned: false,
-				Lead: BuildSyllableVocal(syllables)
-			})
-		}
-
-		if (content.length > 0) {
-			return {
-				Type: "Syllable",
-				StartTime: content[0].Lead.StartTime,
-				EndTime: Math.max(...content.map(v => v.Lead.EndTime)),
-				Content: content
+			if (content.length > 0) {
+				return {
+					Type: "Syllable",
+					StartTime: content[0].Lead.StartTime,
+					EndTime: Math.max(...content.map(v => v.Lead.EndTime)),
+					Content: content
+				}
 			}
 		}
-	}
 
-	// Fallback if YAML lines only contain line timestamps
-	const lineVocals: LineVocal[] = []
-	for (let index = 0; index < parsed.lines.length; index += 1) {
-		const line = parsed.lines[index]
-		const text = (line.text ?? "").trim()
-		if ((text.length === 0) || (typeof line.start_ms !== "number")) {
-			continue
-		}
-		const nextLine = parsed.lines[index + 1]
-		const startTime = (line.start_ms / 1000)
-		const endTime = (
-			(typeof line.end_ms === "number") ? (line.end_ms / 1000)
-			: (typeof nextLine?.start_ms === "number") ? (nextLine.start_ms / 1000)
-			: Math.max(durationSeconds, startTime + 2)
+		// Line-synced fallback (also handles mixed word + line-only YAML without dropping any lines)
+		const timedLines = extractedLines.filter(
+			(line): line is { syllables?: SyllableMetadata[]; text: string; startMs: number; endMs?: number } => (
+				(line.text.length > 0) && IsFiniteNumber(line.startMs)
+			)
 		)
-		lineVocals.push({
-			Type: "Vocal",
-			Text: text,
-			StartTime: startTime,
-			EndTime: Math.max(endTime, startTime + 0.05),
-			OppositeAligned: false
-		})
+		if (timedLines.length > 0) {
+			const lineVocals: LineVocal[] = timedLines.map((line, index) => {
+				const nextLine = timedLines[index + 1]
+				const startTime = (line.startMs / 1000)
+				const endTime = (
+					(IsFiniteNumber(line.endMs) && (line.endMs > line.startMs)) ? (line.endMs / 1000)
+					: ((nextLine !== undefined) && (nextLine.startMs > line.startMs)) ? (nextLine.startMs / 1000)
+					: Math.max(safeDurationSeconds, startTime + 2)
+				)
+				return {
+					Type: "Vocal",
+					Text: line.text,
+					StartTime: startTime,
+					EndTime: Math.max(endTime, startTime + 0.05),
+					OppositeAligned: false
+				}
+			})
+
+			return {
+				Type: "Line",
+				StartTime: lineVocals[0].StartTime,
+				EndTime: lineVocals[lineVocals.length - 1].EndTime,
+				Content: lineVocals
+			}
+		}
+
+		// Untimed text lines fallback when lines exist but timestamps are unusable
+		const staticFromLines = extractedLines
+			.map(line => line.text.trim())
+			.filter(text => text.length > 0)
+			.map(Text => ({ Text }))
+		if (staticFromLines.length > 0) {
+			return {
+				Type: "Static",
+				Lines: staticFromLines
+			}
+		}
 	}
 
-	if (lineVocals.length === 0) {
-		return undefined
+	if ((typeof parsed?.plain === "string") && (parsed.plain.trim().length > 0)) {
+		return ParsePlainLyrics(parsed.plain)
 	}
 
-	return {
-		Type: "Line",
-		StartTime: lineVocals[0].StartTime,
-		EndTime: lineVocals[lineVocals.length - 1].EndTime,
-		Content: lineVocals
-	}
+	return undefined
 }
 
 const ParseLrcLibRecord = (
@@ -556,65 +889,87 @@ const ParseLrcLibRecord = (
 	}
 
 	if ((typeof record.plainLyrics === "string") && (record.plainLyrics.trim().length > 0)) {
-		const lines = record.plainLyrics
-			.split(/\r?\n/)
-			.map(line => line.trim())
-			.filter(line => line.length > 0)
-			.map(text => ({ Text: text }))
-
-		if (lines.length > 0) {
-			return {
-				Type: "Static",
-				Lines: lines
-			}
-		}
+		return ParsePlainLyrics(record.plainLyrics)
 	}
 
 	return undefined
 }
 
-const PickBestLrcLibSearchMatch = (
+const RankLrcLibSearchMatches = (
 	records: LrcLibRecord[],
-	durationSeconds: number
-): (LrcLibRecord | undefined) => {
-	const withinTolerance = records.filter(
+	query: TrackQueryMetadata
+): LrcLibRecord[] => {
+	const durationSeconds = query.durationSeconds
+	const cleanQueryTitle = CleanTrackTitle(query.title ?? "")
+	const queryArtists = (query.artists ?? []).map(a => a.trim()).filter(a => a.length > 0)
+	const joinedArtists = queryArtists.join(" ")
+
+	const candidates = records.filter(
 		record => (
-			(record.instrumental !== true)
+			(record !== null)
+			&& (typeof record === "object")
+			&& (record.instrumental !== true)
 			&& (
-				(typeof record.duration !== "number")
+				!IsFiniteNumber(record.duration)
 				|| (Math.abs(record.duration - durationSeconds) <= 6)
 			)
 			&& Boolean(record.lyricsfile || record.syncedLyrics || record.plainLyrics)
 		)
 	)
-	if (withinTolerance.length === 0) {
-		return undefined
+	if (candidates.length === 0) {
+		return []
 	}
 
 	const ScoreRecord = (record: LrcLibRecord): number => {
-		const typeScore = (
-			record.lyricsfile ? 300
-			: record.syncedLyrics ? 200
-			: 100
+		const titleSimilarity = (
+			(typeof record.trackName === "string")
+			? Math.max(
+				ComputeTextSimilarity(cleanQueryTitle, CleanTrackTitle(record.trackName)),
+				ComputeTextSimilarity(query.title ?? "", record.trackName)
+			)
+			: 0
+		)
+		const artistSimilarity = (
+			(typeof record.artistName === "string")
+			? Math.max(
+				ComputeTextSimilarity(joinedArtists, record.artistName),
+				...queryArtists.map(artist => ComputeTextSimilarity(artist, record.artistName!)),
+				0
+			)
+			: 0
+		)
+		const typeBonus = (
+			record.lyricsfile ? 40
+			: record.syncedLyrics ? 25
+			: 10
 		)
 		const durationPenalty = (
-			(typeof record.duration === "number")
-			? Math.abs(record.duration - durationSeconds)
-			: 5
+			IsFiniteNumber(record.duration)
+			? (Math.abs(record.duration - durationSeconds) * 5)
+			: 20
 		)
-		return (typeScore - durationPenalty)
+		return (
+			(titleSimilarity * 200)
+			+ (artistSimilarity * 150)
+			+ typeBonus
+			- durationPenalty
+		)
 	}
 
-	return withinTolerance.sort((a, b) => ScoreRecord(b) - ScoreRecord(a))[0]
+	return candidates.sort((a, b) => ScoreRecord(b) - ScoreRecord(a))
 }
 
 const FetchFromLrcLib = async (
-	query: TrackQueryMetadata
-): Promise<{ lyrics?: ProviderLyrics; instrumental?: boolean; networkError?: boolean }> => {
+	query: TrackQueryMetadata,
+	signal?: AbortSignal
+): Promise<{ lyrics?: ProviderLyrics; instrumental?: boolean; networkError?: boolean; aborted?: boolean }> => {
 	const cleanTitle = CleanTrackTitle(query.title)
 	const primaryArtist = (query.artists[0] ?? "").trim()
 	if ((cleanTitle.length === 0) || (primaryArtist.length === 0)) {
 		return {}
+	}
+	if (signal?.aborted) {
+		return { networkError: true, aborted: true }
 	}
 
 	const getParams = new URLSearchParams({
@@ -626,14 +981,19 @@ const FetchFromLrcLib = async (
 		getParams.set("album_name", query.album.trim())
 	}
 
+	let hadNetworkError = false
 	const exactResponse = await FetchJsonWithTimeout<LrcLibRecord>(
-		`https://lrclib.net/api/get?${getParams.toString()}`
+		`https://lrclib.net/api/get?${getParams.toString()}`,
+		RequestTimeoutMs,
+		signal
 	)
-	if (exactResponse.networkError) {
-		return { networkError: true }
+	if (exactResponse.aborted) {
+		return { networkError: true, aborted: true }
 	}
-	if (exactResponse.data !== undefined) {
-		if (exactResponse.data.instrumental) {
+	if (exactResponse.networkError) {
+		hadNetworkError = true
+	} else if (exactResponse.data !== undefined) {
+		if (exactResponse.data.instrumental === true) {
 			return { instrumental: true }
 		}
 		const parsed = ParseLrcLibRecord(exactResponse.data, query.durationSeconds)
@@ -642,39 +1002,236 @@ const FetchFromLrcLib = async (
 		}
 	}
 
+	if (signal?.aborted) {
+		return { networkError: true, aborted: true }
+	}
+
 	// Fallback to LRCLIB search if exact match missed (e.g. album name mismatch)
 	const searchParams = new URLSearchParams({
 		track_name: cleanTitle,
 		artist_name: primaryArtist
 	})
 	const searchResponse = await FetchJsonWithTimeout<LrcLibRecord[]>(
-		`https://lrclib.net/api/search?${searchParams.toString()}`
+		`https://lrclib.net/api/search?${searchParams.toString()}`,
+		RequestTimeoutMs,
+		signal
 	)
-	if (searchResponse.networkError) {
-		return { networkError: true }
+	if (searchResponse.aborted) {
+		return { networkError: true, aborted: true }
 	}
-	if (Array.isArray(searchResponse.data)) {
-		const best = PickBestLrcLibSearchMatch(searchResponse.data, query.durationSeconds)
-		if (best !== undefined) {
-			return { lyrics: ParseLrcLibRecord(best, query.durationSeconds) }
+	if (searchResponse.networkError) {
+		hadNetworkError = true
+	} else if (Array.isArray(searchResponse.data)) {
+		const ranked = RankLrcLibSearchMatches(searchResponse.data, query)
+		for (const candidate of ranked) {
+			const parsed = ParseLrcLibRecord(candidate, query.durationSeconds)
+			if (parsed !== undefined) {
+				return { lyrics: parsed }
+			}
 		}
 	}
 
-	return {}
+	return hadNetworkError ? { networkError: true } : {}
 }
 
 // Provider 3: Spotify native color-lyrics fallback
+const NormalizeSpotifyCoverArtUrl = (rawUrl: string | undefined): (string | undefined) => {
+	if (rawUrl === undefined) {
+		return undefined
+	}
+	const trimmed = rawUrl.trim()
+	if (trimmed.length === 0) {
+		return undefined
+	}
+	if (trimmed.startsWith("spotify:image:")) {
+		const hash = trimmed.slice("spotify:image:".length)
+		return (hash.length > 0) ? `https://i.scdn.co/image/${hash}` : undefined
+	}
+	return trimmed
+}
+
+const ParseSpotifyLineSyncedLyrics = (
+	lines: SpotifyColorLyricsLine[],
+	durationSeconds: number
+): (ProviderLyrics | undefined) => {
+	const safeDurationSeconds = IsFiniteNumber(durationSeconds) ? Math.max(0, durationSeconds) : 0
+	const keptLines: Array<{ text: string; startMs: number; endMs: number }> = []
+	for (const line of lines) {
+		const text = (line.words ?? "").trim()
+		if (text.length === 0) {
+			continue
+		}
+		const startMs = Number(line.startTimeMs ?? NaN)
+		if (!Number.isFinite(startMs) || (startMs < 0)) {
+			continue
+		}
+		const endMs = Number(line.endTimeMs ?? NaN)
+		keptLines.push({
+			text,
+			startMs,
+			endMs: Number.isFinite(endMs) ? endMs : 0
+		})
+	}
+
+	if (keptLines.length === 0) {
+		return undefined
+	}
+
+	const content: LineVocal[] = keptLines.map((line, index) => {
+		const startTime = (line.startMs / 1000)
+		// Guard against trailing "0" sentinel or non-increasing next-line timestamps
+		const nextLine = keptLines.slice(index + 1).find(candidate => candidate.startMs > line.startMs)
+		const endTime = (
+			(line.endMs > line.startMs) ? (line.endMs / 1000)
+			: (nextLine !== undefined) ? (nextLine.startMs / 1000)
+			: Math.max(safeDurationSeconds, startTime + 2)
+		)
+
+		return {
+			Type: "Vocal",
+			Text: line.text,
+			StartTime: startTime,
+			EndTime: Math.max(endTime, startTime + 0.05),
+			OppositeAligned: false
+		}
+	})
+
+	return {
+		Type: "Line",
+		StartTime: content[0].StartTime,
+		EndTime: content[content.length - 1].EndTime,
+		Content: content
+	}
+}
+
+const ParseSpotifySyllableSyncedLyrics = (
+	lines: SpotifyColorLyricsLine[]
+): (ProviderLyrics | undefined) => {
+	const content: SyllableVocalSet[] = []
+	for (const line of lines) {
+		if (!Array.isArray(line.syllables) || (line.syllables.length === 0)) {
+			return undefined
+		}
+		const rawWords = (line.words ?? "")
+		if (rawWords.trim().length === 0) {
+			continue
+		}
+
+		const tokens: Array<{ text: string; startMs: number; endMs: number }> = []
+		let cursor = 0
+		for (const syllable of line.syllables) {
+			const startMs = Number(syllable.startTimeMs ?? NaN)
+			const endMs = Number(syllable.endTimeMs ?? NaN)
+			if (!Number.isFinite(startMs) || (startMs < 0)) {
+				continue
+			}
+
+			let text = ""
+			if (typeof syllable.words === "string") {
+				text = syllable.words
+			} else if (IsFiniteNumber(syllable.numChars) && (syllable.numChars > 0)) {
+				text = rawWords.slice(cursor, cursor + syllable.numChars)
+				cursor += syllable.numChars
+			}
+
+			if (text.length === 0) {
+				continue
+			}
+			tokens.push({
+				text,
+				startMs,
+				endMs: (Number.isFinite(endMs) && (endMs > startMs)) ? endMs : (startMs + 100)
+			})
+		}
+
+		const syllables = MapTimedTokensToSyllables(tokens)
+		if (syllables.length === 0) {
+			return undefined
+		}
+
+		content.push({
+			Type: "Vocal",
+			OppositeAligned: false,
+			Lead: BuildSyllableVocal(syllables)
+		})
+	}
+
+	if (content.length === 0) {
+		return undefined
+	}
+
+	return {
+		Type: "Syllable",
+		StartTime: content[0].Lead.StartTime,
+		EndTime: Math.max(...content.map(v => v.Lead.EndTime)),
+		Content: content
+	}
+}
+
+const ParseSpotifyColorLyricsResponse = (
+	body: SpotifyColorLyricsResponse | undefined,
+	durationSeconds: number
+): { lyrics?: ProviderLyrics } => {
+	const lines = body?.lyrics?.lines
+	if (!Array.isArray(lines) || (lines.length === 0)) {
+		return {}
+	}
+
+	const syncType = body?.lyrics?.syncType
+	if (syncType === "SYLLABLE_SYNCED") {
+		const syllableLyrics = ParseSpotifySyllableSyncedLyrics(lines)
+		if (syllableLyrics !== undefined) {
+			return { lyrics: syllableLyrics }
+		}
+		const lineFallback = ParseSpotifyLineSyncedLyrics(lines, durationSeconds)
+		if (lineFallback !== undefined) {
+			return { lyrics: lineFallback }
+		}
+	}
+
+	if (syncType === "LINE_SYNCED") {
+		const lineLyrics = ParseSpotifyLineSyncedLyrics(lines, durationSeconds)
+		if (lineLyrics !== undefined) {
+			return { lyrics: lineLyrics }
+		}
+		return {}
+	}
+
+	const staticLines = lines
+		.map(line => (line.words ?? "").trim())
+		.filter(text => text.length > 0)
+		.map(Text => ({ Text }))
+
+	if (staticLines.length === 0) {
+		return {}
+	}
+
+	return {
+		lyrics: {
+			Type: "Static",
+			Lines: staticLines
+		}
+	}
+}
+
 const FetchFromSpotifyColorLyrics = async (
-	query: TrackQueryMetadata
-): Promise<{ lyrics?: ProviderLyrics; networkError?: boolean }> => {
+	query: TrackQueryMetadata,
+	signal?: AbortSignal
+): Promise<{ lyrics?: ProviderLyrics; networkError?: boolean; parseError?: boolean; aborted?: boolean }> => {
+	if (signal?.aborted) {
+		return { networkError: true, aborted: true }
+	}
+
+	let response: { ok: boolean; status: number; body?: SpotifyColorLyricsResponse }
 	try {
+		const normalizedCoverArt = NormalizeSpotifyCoverArtUrl(query.coverArtUrl)
 		const path = (
-			((query.coverArtUrl !== undefined) && (query.coverArtUrl.length > 0))
-			? `/track/${encodeURIComponent(query.trackId)}/image/${encodeURIComponent(query.coverArtUrl)}`
+			(normalizedCoverArt !== undefined)
+			? `/track/${encodeURIComponent(query.trackId)}/image/${encodeURIComponent(normalizedCoverArt)}`
 			: `/track/${encodeURIComponent(query.trackId)}`
 		)
 
-		const response = await (
+		const sendPromise = (
 			SpotifyRequestBuilder.build()
 			.withHost("https://spclient.wg.spotify.com/color-lyrics/v2")
 			.withPath(path)
@@ -683,112 +1240,84 @@ const FetchFromSpotifyColorLyrics = async (
 			.send() as Promise<{ ok: boolean; status: number; body?: SpotifyColorLyricsResponse }>
 		)
 
-		if (!response?.ok || !Array.isArray(response.body?.lyrics?.lines)) {
-			return {}
-		}
-
-		const { syncType, lines } = response.body.lyrics
-		if (lines.length === 0) {
-			return {}
-		}
-
-		if (syncType === "LINE_SYNCED") {
-			const content: LineVocal[] = []
-			for (let index = 0; index < lines.length; index += 1) {
-				const line = lines[index]
-				const text = (line.words ?? "").trim()
-				if (text.length === 0) {
-					continue
-				}
-
-				const startTime = (Number(line.startTimeMs ?? 0) / 1000)
-				const nextLine = lines[index + 1]
-				const rawEndMs = Number(line.endTimeMs ?? 0)
-				const endTime = (
-					(rawEndMs > Number(line.startTimeMs ?? 0)) ? (rawEndMs / 1000)
-					: (nextLine?.startTimeMs !== undefined) ? (Number(nextLine.startTimeMs) / 1000)
-					: Math.max(query.durationSeconds, startTime + 2)
-				)
-
-				content.push({
-					Type: "Vocal",
-					Text: text,
-					StartTime: startTime,
-					EndTime: Math.max(endTime, startTime + 0.05),
-					OppositeAligned: false
-				})
-			}
-
-			if (content.length === 0) {
-				return {}
-			}
-
-			return {
-				lyrics: {
-					Type: "Line",
-					StartTime: content[0].StartTime,
-					EndTime: content[content.length - 1].EndTime,
-					Content: content
-				}
-			}
-		}
-
-		const staticLines = lines
-			.map(line => (line.words ?? "").trim())
-			.filter(text => text.length > 0)
-			.map(Text => ({ Text }))
-
-		if (staticLines.length === 0) {
-			return {}
-		}
-
-		return {
-			lyrics: {
-				Type: "Static",
-				Lines: staticLines
-			}
-		}
+		response = await RaceWithAbort(sendPromise, signal)
 	} catch (_) {
+		if (signal?.aborted) {
+			return { networkError: true, aborted: true }
+		}
 		return { networkError: true }
+	}
+
+	if (!response?.ok) {
+		if ((response === undefined) || (response.status === 0) || IsTransientHttpStatus(response.status)) {
+			return { networkError: true }
+		}
+		return {}
+	}
+
+	try {
+		return ParseSpotifyColorLyricsResponse(response.body, query.durationSeconds)
+	} catch (error) {
+		console.error("[BeautifulLyrics] Failed to parse Spotify color-lyrics response:", error)
+		return { parseError: true }
 	}
 }
 
 // Public Multi-Provider Fetcher
-export const FetchLyricsForTrack = async (query: TrackQueryMetadata): Promise<LyricsFetchResult> => {
-	let hadNetworkError = false
+export const FetchLyricsForTrack = async (
+	query: TrackQueryMetadata,
+	signal?: AbortSignal
+): Promise<LyricsFetchResult> => {
+	if (signal?.aborted) {
+		return { lyrics: undefined, cacheableMiss: false }
+	}
+
+	const cleanTitle = CleanTrackTitle(query.title ?? "")
+	const hasArtists = Array.isArray(query.artists) && query.artists.some(artist => artist.trim().length > 0)
+	if ((cleanTitle.length === 0) || !hasArtists) {
+		return { lyrics: undefined, cacheableMiss: false }
+	}
+
+	let hadNonCacheableFailure = false
 
 	// 1. LyricsPlus (Apple Music TTML syllable-level karaoke)
-	const lyricsPlusResult = await FetchFromLyricsPlus(query)
+	const lyricsPlusResult = await FetchFromLyricsPlus(query, signal)
+	if (signal?.aborted || lyricsPlusResult.aborted) {
+		return { lyrics: undefined, cacheableMiss: false }
+	}
 	if (lyricsPlusResult.lyrics !== undefined) {
 		return { lyrics: lyricsPlusResult.lyrics, cacheableMiss: false }
 	}
 	if (lyricsPlusResult.networkError) {
-		hadNetworkError = true
+		hadNonCacheableFailure = true
 	}
 
 	// 2. LRCLIB (word-synced YAML -> LRC -> plain)
-	const lrcLibResult = await FetchFromLrcLib(query)
+	const lrcLibResult = await FetchFromLrcLib(query, signal)
+	if (signal?.aborted || lrcLibResult.aborted) {
+		return { lyrics: undefined, cacheableMiss: false }
+	}
 	if (lrcLibResult.lyrics !== undefined) {
 		return { lyrics: lrcLibResult.lyrics, cacheableMiss: false }
 	}
-	if (lrcLibResult.instrumental) {
-		return { lyrics: undefined, cacheableMiss: true }
-	}
 	if (lrcLibResult.networkError) {
-		hadNetworkError = true
+		hadNonCacheableFailure = true
 	}
 
-	// 3. Spotify color-lyrics fallback
-	const spotifyResult = await FetchFromSpotifyColorLyrics(query)
+	// 3. Spotify color-lyrics fallback (still attempted even when LRCLIB reports instrumental)
+	const spotifyResult = await FetchFromSpotifyColorLyrics(query, signal)
+	if (signal?.aborted || spotifyResult.aborted) {
+		return { lyrics: undefined, cacheableMiss: false }
+	}
 	if (spotifyResult.lyrics !== undefined) {
 		return { lyrics: spotifyResult.lyrics, cacheableMiss: false }
 	}
-	if (spotifyResult.networkError) {
-		hadNetworkError = true
+	if (spotifyResult.networkError || spotifyResult.parseError) {
+		hadNonCacheableFailure = true
 	}
 
 	return {
 		lyrics: undefined,
-		cacheableMiss: !hadNetworkError
+		cacheableMiss: !hadNonCacheableFailure
 	}
 }

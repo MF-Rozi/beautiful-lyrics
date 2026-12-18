@@ -221,12 +221,13 @@ const LoadSongDetails = () => {
 
 	// If we're a local song, as of now, there will be no details stored
 	if (songAtUpdate.Type === "Local") {
+		const localItem = SpotifyPlayer.data?.item
 		SongDetails = {
 			IsLocal: true,
 
-			Name: SpotifyPlayer.data.item.name,
-			Album: SpotifyPlayer.data.item.album.name,
-			Artists: SpotifyPlayer.data.item.artists?.map(artist => artist.name)
+			Name: localItem?.name ?? "",
+			Album: localItem?.album?.name ?? "",
+			Artists: localItem?.artists?.map(artist => artist.name)
 		}, HaveSongDetailsLoaded = true
 		SongDetailsLoadedSignal.Fire()
 
@@ -326,24 +327,12 @@ const LoadSongDetails = () => {
 		)
 		.catch(
 			error => {
-				console.warn("[BeautifulLyrics] Failed to load detailed track info, falling back to player item:", error)
+				console.warn("[BeautifulLyrics] Failed to load detailed track info:", error)
 				if (Song !== songAtUpdate) {
 					return
 				}
 
-				const item = SpotifyPlayer.data?.item
-				if (item !== undefined) {
-					let transformedName = item.name
-					for (const filter of SongNameFilters) {
-						transformedName = transformedName.replace(filter, "")
-					}
-					SongDetails = {
-						IsLocal: true,
-						Name: transformedName,
-						Album: item.album?.name ?? "",
-						Artists: item.artists?.map(artist => artist.name)
-					}
-				}
+				SongDetails = undefined
 				HaveSongDetailsLoaded = true
 				SongDetailsLoadedSignal.Fire()
 			}
@@ -371,7 +360,12 @@ const TransformedLyricsStore = GetExpireStore<TransformedLyrics | false>(
 
 export let SongLyrics: (TransformedLyrics | undefined) = undefined
 export let HaveSongLyricsLoaded: boolean = false
+let activeLyricsAbortController: (AbortController | undefined) = undefined
 const LoadSongLyrics = (trackQuery?: TrackQueryMetadata) => {
+	// Cancel any in-flight lyrics fetch from the previous track immediately
+	activeLyricsAbortController?.abort()
+	activeLyricsAbortController = undefined
+
 	// Remove our prior lyric state
 	HaveSongLyricsLoaded = false, SongLyrics = undefined
 
@@ -383,65 +377,80 @@ const LoadSongLyrics = (trackQuery?: TrackQueryMetadata) => {
 		return
 	}
 
+	const abortController = new AbortController()
+	activeLyricsAbortController = abortController
+
 	// Now go through the process of loading our lyrics
 	{
 		// First determine if we have our lyrics stored already
 		ProviderLyricsStore.GetItem(songAtUpdate.Id)
 		.then(
-			async providerLyrics => {
+			async (providerLyrics): Promise<{ lyrics: (ProviderLyrics | false); cacheableMiss: boolean } | undefined> => {
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return undefined
+				}
 				if (providerLyrics === undefined) {
-					const result = await FetchLyricsForTrack(trackQuery)
+					const result = await FetchLyricsForTrack(trackQuery, abortController.signal)
+					if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+						return undefined
+					}
 					if (result.lyrics !== undefined) {
 						await ProviderLyricsStore.SetItem(songAtUpdate.Id, result.lyrics)
-						return result.lyrics
+						return { lyrics: result.lyrics, cacheableMiss: false }
 					}
 					if (result.cacheableMiss) {
 						await ProviderLyricsStore.SetItem(songAtUpdate.Id, false)
 					}
-					return false as const
+					return { lyrics: false, cacheableMiss: result.cacheableMiss }
 				} else {
-					return providerLyrics
+					return { lyrics: providerLyrics, cacheableMiss: (providerLyrics === false) }
 				}
 			}
 		)
 		.then(
-			(storedProviderLyrics): Promise<[(ProviderLyrics | false), (TransformedLyrics | false | undefined)]> => {
-				return (
-					TransformedLyricsStore.GetItem(songAtUpdate.Id)
-					.then(storedTransformedLyrics => [storedProviderLyrics, storedTransformedLyrics])
-				)
-			}
-		)
-		.then(
-			([storedProviderLyrics, storedTransformedLyrics]): Promise<TransformedLyrics | undefined> => {
+			async (providerResult): Promise<TransformedLyrics | undefined> => {
+				if ((providerResult === undefined) || abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return undefined
+				}
+
+				const storedTransformedLyrics = await TransformedLyricsStore.GetItem(songAtUpdate.Id)
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return undefined
+				}
+
 				// If we do not have anything stored for our transformed-lyrics then we need to generate it
 				if (storedTransformedLyrics === undefined) {
-					return (
-						(
-							(storedProviderLyrics === false) ? Promise.resolve<false>(false)
-							: TransformProviderLyrics(storedProviderLyrics)
-						)
-						.then(
-							transformedLyrics => {
-								// Save our information (only cache when we actually have lyrics or a definitive false)
-								if ((transformedLyrics !== false) || (storedProviderLyrics === false)) {
-									TransformedLyricsStore.SetItem(songAtUpdate.Id, transformedLyrics)
-								}
+					if (providerResult.lyrics === false) {
+						// Only cache a negative miss when the provider miss was definitively cacheable
+						if (providerResult.cacheableMiss) {
+							TransformedLyricsStore.SetItem(songAtUpdate.Id, false)
+						}
+						return undefined
+					}
 
-								// Now return our information
-								return (transformedLyrics || undefined)
-							}
-						)
+					const transformedLyrics = await TransformProviderLyrics(providerResult.lyrics)
+					if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+						return undefined
+					}
+
+					// Avoid poisoning TransformedLyricsStore when Kuromoji failed transiently
+					const romanizationFailed = (
+						(transformedLyrics as { RomanizationFailed?: boolean }).RomanizationFailed === true
 					)
+					if (!romanizationFailed) {
+						TransformedLyricsStore.SetItem(songAtUpdate.Id, transformedLyrics)
+					}
+
+					return transformedLyrics
 				} else {
-					return Promise.resolve(storedTransformedLyrics || undefined)
+					return (storedTransformedLyrics || undefined)
 				}
 			}
 		)
 		.then(
 			transformedLyrics => {
-				// Make sure we still have the same song active
-				if (Song !== songAtUpdate) {
+				// Make sure we still have the same song active and weren't aborted
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
 					return
 				}
 
@@ -453,7 +462,7 @@ const LoadSongLyrics = (trackQuery?: TrackQueryMetadata) => {
 		.catch(
 			error => {
 				console.warn("[BeautifulLyrics] Failed to load song lyrics:", error)
-				if (Song !== songAtUpdate) {
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
 					return
 				}
 
@@ -461,6 +470,11 @@ const LoadSongLyrics = (trackQuery?: TrackQueryMetadata) => {
 				SongLyricsLoadedSignal.Fire()
 			}
 		)
+		.finally(() => {
+			if (activeLyricsAbortController === abortController) {
+				activeLyricsAbortController = undefined
+			}
+		})
 	}
 }
 
@@ -550,62 +564,75 @@ OnSpotifyReady.then(
 
 				// Make sure that this is a Song and not any other type of track
 				const track = SpotifyPlayer.data.item
-				const isASong = (track.type === "track")
-				const isDJ = ((track.type === "unknown") && (track.provider.startsWith("narration")))
-				if ((track === undefined) || ((isASong === false) && (isDJ === false))) {
+				if ((track === undefined) || (track === null)) {
 					Song = undefined
 				} else {
-					// Set our Timestamp to 0 immediately
-					Timestamp = 0
-
-					// Create our song-information
-					const metadata = track.metadata as unknown as TrackMetadata
-					const uri = SpotifyURI.from(track.uri)
-					Song = Object.freeze(
-						isDJ ? {
-							Type: "DJ",
-
-							Uri: track.uri,
-							Action: track.name,
-							CoverArt: {
-								Large: metadata.image_xlarge_url,
-								Big: metadata.image_large_url,
-								Default: metadata.image_url,
-								Small: metadata.image_small_url
-							}
-						}
-						: (metadata.is_local === "true") ? {
-							Type: "Local",
-
-							Uri: track.uri,
-							Duration: (SpotifyPlayer.data.duration / 1000),
-							CoverArt: SpotifyPlayer.data.item.images?.[0]?.url
-						}
-						: {
-							Type: "Streamed",
-
-							Uri: track.uri,
-							Id: uri!.id!,
-							InternalId: SpotifyURI.idToHex(uri!.id!),
-							Duration: (SpotifyPlayer.data.duration / 1000),
-							CoverArt: {
-								Large: metadata.image_xlarge_url,
-								Big: metadata.image_large_url,
-								Default: metadata.image_url,
-								Small: metadata.image_small_url
-							}
-						}
+					const isASong = (track.type === "track")
+					const isDJ = (
+						(track.type === "unknown")
+						&& (typeof track.provider === "string")
+						&& track.provider.startsWith("narration")
 					)
+					if ((isASong === false) && (isDJ === false)) {
+						Song = undefined
+					} else {
+						// Set our Timestamp to 0 immediately
+						Timestamp = 0
+
+						// Create our song-information
+						const metadata = (track.metadata ?? {}) as unknown as Partial<TrackMetadata>
+						const uri = (typeof track.uri === "string") ? SpotifyURI.from(track.uri) : undefined
+						const isLocal = ((metadata.is_local === "true") || (track.isLocal === true))
+						if (isDJ) {
+							Song = Object.freeze({
+								Type: "DJ",
+
+								Uri: track.uri ?? "",
+								Action: track.name ?? "",
+								CoverArt: {
+									Large: metadata.image_xlarge_url ?? "",
+									Big: metadata.image_large_url ?? "",
+									Default: metadata.image_url ?? "",
+									Small: metadata.image_small_url ?? ""
+								}
+							})
+						} else if (isLocal) {
+							Song = Object.freeze({
+								Type: "Local",
+
+								Uri: track.uri ?? "",
+								Duration: ((SpotifyPlayer.data.duration ?? 0) / 1000),
+								CoverArt: track.images?.[0]?.url
+							})
+						} else if ((typeof uri?.id === "string") && (uri.id.length > 0)) {
+							Song = Object.freeze({
+								Type: "Streamed",
+
+								Uri: track.uri,
+								Id: uri.id,
+								InternalId: SpotifyURI.idToHex(uri.id),
+								Duration: ((SpotifyPlayer.data.duration ?? 0) / 1000),
+								CoverArt: {
+									Large: metadata.image_xlarge_url ?? "",
+									Big: metadata.image_large_url ?? "",
+									Default: metadata.image_url ?? "",
+									Small: metadata.image_small_url ?? ""
+								}
+							})
+						} else {
+							Song = undefined
+						}
+					}
 				}
 
 				// Load our song details AND lyrics
 				HasIsLikedLoaded = false
 				LoadSongDetails()
 				LoadSongLyrics(
-					(Song?.Type === "Streamed")
+					((Song?.Type === "Streamed") && (track !== undefined) && (track !== null))
 					? {
 						trackId: Song.Id,
-						title: track.name,
+						title: track.name ?? "",
 						artists: track.artists?.map(artist => artist.name) ?? [],
 						album: track.album?.name,
 						durationSeconds: Song.Duration,
@@ -641,17 +668,19 @@ OnSpotifyReady.then(
 							...baseSongContext
 						}
 					} else {
-						const uri = SpotifyURI.from(SpotifyPlayer.data.context.uri)
-						if (uri?.type?.startsWith("playlist")) {
+						const uri = (typeof SpotifyPlayer.data.context.uri === "string")
+							? SpotifyURI.from(SpotifyPlayer.data.context.uri)
+							: undefined
+						if (uri?.type?.startsWith("playlist") && (typeof uri.id === "string") && (uri.id.length > 0)) {
 							SongContext = {
 								Type: "Playlist",
-								Id: uri.id!,
+								Id: uri.id,
 								...baseSongContext
 							}
-						} else if (uri?.type === "album") {
+						} else if ((uri?.type === "album") && (typeof uri.id === "string") && (uri.id.length > 0)) {
 							SongContext = {
 								Type: "Album",
-								Id: uri.id!,
+								Id: uri.id,
 								...baseSongContext
 							}
 						} else {

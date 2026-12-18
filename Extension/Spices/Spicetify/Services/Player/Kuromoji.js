@@ -8143,20 +8143,37 @@
 			 * @param {BrowserDictionaryLoader~onLoad} callback Callback function
 			 */
 			BrowserDictionaryLoader.prototype.loadArrayBuffer = function (url, callback) {
-				fetch(url)
+				const timeoutMs = 15000;
+				const controller = new AbortController();
+				let settled = false;
+				const done = (error, buffer) => {
+					if (settled) {
+						return;
+					}
+					settled = true;
+					clearTimeout(timeoutId);
+					callback(error, buffer);
+				};
+				const timeoutId = setTimeout(() => {
+					const timeoutError = new Error(`Timed out fetching Kuromoji dictionary after ${timeoutMs}ms: ${url}`);
+					controller.abort(timeoutError);
+					done(timeoutError, null);
+				}, timeoutMs);
+
+				fetch(url, { signal: controller.signal })
 					.then(response => {
 						if (!response.ok) {
-							throw new Error(response.statusText);
+							throw new Error(response.statusText || `HTTP ${response.status}`);
 						}
 						return response.arrayBuffer();
 					})
 					.then(arrayBuffer => {
 						const gz = new zlib.Zlib.Gunzip(new Uint8Array(arrayBuffer));
 						const typedArray = gz.decompress();
-						callback(null, typedArray.buffer);
+						done(null, typedArray.buffer);
 					})
 					.catch(error => {
-						callback(error, null);
+						done(error, null);
 					});
 			};
 

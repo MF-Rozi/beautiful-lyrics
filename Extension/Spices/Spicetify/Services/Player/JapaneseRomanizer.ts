@@ -8,28 +8,38 @@ import * as KuromojiAnalyzer from "./KuromojiAnalyzer.ts"
 // Constants
 const JapaneseCharRegex = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/
 const PureKanaRegex = /^[\u3040-\u309f\u30a0-\u30ffー]+$/
-const SmallKanaRegex = /^[ャュョァィゥェォゃゅょぁぃぅぇぉ]$/
+const SmallKanaRegex = /^[ャュョァィゥェォヮゃゅょぁぃぅぇぉゎ]$/
+const OpeningBracketRegex = /^[\u300c\u300e\u3010\u3008\u300a\u3014\uff08\uff3b\uff5b(\[{<\u201c\u2018]+$/
+const ClosingPunctRegex = /^[\u300d\u300f\u3011\u3009\u300b\u3015\uff09\uff3d\uff5d)\]}>.,!?;:\u3001\u3002\uff01\uff1f\uff0c\uff0e\uff1b\uff1a\u2026\u30fb\u201d\u2019]+$/
+
+const SmallKanaFallbackVowel: Record<string, string> = {
+	"ャ": "a", "ュ": "u", "ョ": "o"
+}
 
 const KatakanaToRomajiMap: Record<string, string> = {
 	// Basic vowels
 	"ア": "a", "イ": "i", "ウ": "u", "エ": "e", "オ": "o",
+	"イェ": "ye",
 	// K
 	"カ": "ka", "キ": "ki", "ク": "ku", "ケ": "ke", "コ": "ko",
 	"キャ": "kya", "キュ": "kyu", "キョ": "kyo",
+	"クァ": "kwa", "クィ": "kwi", "クェ": "kwe", "クォ": "kwo", "クヮ": "kwa",
 	// S
 	"サ": "sa", "シ": "shi", "ス": "su", "セ": "se", "ソ": "so",
 	"シャ": "sha", "シュ": "shu", "シェ": "she", "ショ": "sho",
+	"スィ": "si",
 	// T
 	"タ": "ta", "チ": "chi", "ツ": "tsu", "テ": "te", "ト": "to",
 	"チャ": "cha", "チュ": "chu", "チェ": "che", "チョ": "cho",
-	"ティ": "ti", "トゥ": "tu",
+	"ツァ": "tsa", "ツィ": "tsi", "ツェ": "tse", "ツォ": "tso",
+	"ティ": "ti", "テュ": "tyu", "トゥ": "tu",
 	// N
 	"ナ": "na", "ニ": "ni", "ヌ": "nu", "ネ": "ne", "ノ": "no",
 	"ニャ": "nya", "ニュ": "nyu", "ニョ": "nyo",
 	// H
 	"ハ": "ha", "ヒ": "hi", "フ": "fu", "ヘ": "he", "ホ": "ho",
 	"ヒャ": "hya", "ヒュ": "hyu", "ヒョ": "hyo",
-	"ファ": "fa", "フィ": "fi", "フェ": "fe", "フォ": "fo",
+	"ファ": "fa", "フィ": "fi", "フェ": "fe", "フォ": "fo", "フュ": "fyu",
 	// M
 	"マ": "ma", "ミ": "mi", "ム": "mu", "メ": "me", "モ": "mo",
 	"ミャ": "mya", "ミュ": "myu", "ミョ": "myo",
@@ -44,12 +54,14 @@ const KatakanaToRomajiMap: Record<string, string> = {
 	// G
 	"ガ": "ga", "ギ": "gi", "グ": "gu", "ゲ": "ge", "ゴ": "go",
 	"ギャ": "gya", "ギュ": "gyu", "ギョ": "gyo",
+	"グァ": "gwa",
 	// Z
 	"ザ": "za", "ジ": "ji", "ズ": "zu", "ゼ": "ze", "ゾ": "zo",
 	"ジャ": "ja", "ジュ": "ju", "ジェ": "je", "ジョ": "jo",
+	"ズィ": "zi",
 	// D
 	"ダ": "da", "ヂ": "ji", "ヅ": "zu", "デ": "de", "ド": "do",
-	"ディ": "di", "ドゥ": "du", "ヂャ": "ja", "ヂュ": "ju", "ヂョ": "jo",
+	"ディ": "di", "デュ": "dyu", "ドゥ": "du", "ヂャ": "ja", "ヂュ": "ju", "ヂョ": "jo",
 	// B
 	"バ": "ba", "ビ": "bi", "ブ": "bu", "ベ": "be", "ボ": "bo",
 	"ビャ": "bya", "ビュ": "byu", "ビョ": "byo",
@@ -57,10 +69,10 @@ const KatakanaToRomajiMap: Record<string, string> = {
 	"パ": "pa", "ピ": "pi", "プ": "pu", "ペ": "pe", "ポ": "po",
 	"ピャ": "pya", "ピュ": "pyu", "ピョ": "pyo",
 	// V
-	"ヴァ": "va", "ヴィ": "vi", "ヴ": "vu", "ヴェ": "ve", "ヴォ": "vo",
+	"ヴァ": "va", "ヴィ": "vi", "ヴ": "vu", "ヴェ": "ve", "ヴォ": "vo", "ヴュ": "vyu",
 	// Small standalone vowels / rare
 	"ァ": "a", "ィ": "i", "ゥ": "u", "ェ": "e", "ォ": "o",
-	"ャ": "ya", "ュ": "yu", "ョ": "yo", "ヶ": "ke", "ヵ": "ka"
+	"ャ": "ya", "ュ": "yu", "ョ": "yo", "ヮ": "wa", "ヶ": "ke", "ヵ": "ka"
 }
 
 const ToKatakana = (text: string): string => {
@@ -77,28 +89,49 @@ const ToKatakana = (text: string): string => {
 	return out
 }
 
-const SplitKatakanaIntoMorae = (katakana: string): string[] => {
-	const chars = Array.from(katakana)
-	const morae: string[] = []
-	for (let i = 0; i < chars.length; i += 1) {
-		const ch = chars[i]
-		const next = chars[i + 1]
-		if ((next !== undefined) && SmallKanaRegex.test(next) && (`${ch}${next}` in KatakanaToRomajiMap)) {
-			morae.push(`${ch}${next}`)
+const MergeDigraphMorae = (morae: string[]): string[] => {
+	const merged: string[] = []
+	for (let i = 0; i < morae.length; i += 1) {
+		const curr = morae[i]
+		const next = morae[i + 1]
+		if ((next !== undefined) && SmallKanaRegex.test(next) && (`${curr}${next}` in KatakanaToRomajiMap)) {
+			merged.push(`${curr}${next}`)
 			i += 1
 		} else {
-			morae.push(ch)
+			merged.push(curr)
 		}
 	}
-	return morae
+	return merged
+}
+
+const SplitKatakanaIntoMorae = (katakana: string): string[] => {
+	return MergeDigraphMorae(Array.from(katakana))
+}
+
+const MoraEquals = (actual: string, expected: string): boolean => (
+	(actual === expected)
+	|| ((expected === "ハ") && (actual === "ワ"))
+	|| ((expected === "ヘ") && (actual === "エ"))
+	|| ((expected === "ヲ") && (actual === "オ"))
+)
+
+const NeedsSpaceBetween = (prevText: string, nextText: string, joinNext: boolean): boolean => {
+	const prevTrimmed = prevText.trim()
+	const nextTrimmed = nextText.trim()
+	if (prevTrimmed.length === 0 || nextTrimmed.length === 0) return false
+	if (joinNext) return false
+	if (OpeningBracketRegex.test(prevTrimmed)) return false
+	if (ClosingPunctRegex.test(nextTrimmed)) return false
+	return true
 }
 
 const MoraeToRomaji = (morae: string[], nextFirstRomaji?: string, prevRomaji?: string): string => {
+	const mergedMorae = MergeDigraphMorae(morae)
 	let result = ""
-	for (let i = 0; i < morae.length; i += 1) {
-		const mora = morae[i]
+	for (let i = 0; i < mergedMorae.length; i += 1) {
+		const mora = mergedMorae[i]
 		if (mora === "ッ") {
-			const nextMora = morae[i + 1]
+			const nextMora = mergedMorae[i + 1]
 			const nextRomaji = (
 				(nextMora !== undefined) ? (KatakanaToRomajiMap[nextMora] ?? nextMora)
 				: (nextFirstRomaji ?? "")
@@ -106,13 +139,13 @@ const MoraeToRomaji = (morae: string[], nextFirstRomaji?: string, prevRomaji?: s
 			const firstChar = nextRomaji.charAt(0).toLowerCase()
 			if (/^[bcdfghjklmnpqrstvwxyz]$/.test(firstChar)) {
 				result += (firstChar === "c" ? "t" : firstChar)
-			} else if (nextFirstRomaji === undefined && morae[i + 1] === undefined) {
+			} else if (nextFirstRomaji === undefined && mergedMorae[i + 1] === undefined) {
 				result += "'"
 			}
 			continue
 		}
 		if (mora === "ン") {
-			const nextMora = morae[i + 1]
+			const nextMora = mergedMorae[i + 1]
 			const nextRomaji = (
 				(nextMora !== undefined) ? (KatakanaToRomajiMap[nextMora] ?? nextMora)
 				: (nextFirstRomaji ?? "")
@@ -178,12 +211,13 @@ const DistributeMoraeToKanjiRun = (morae: string[], count: number): string[][] =
 	// Step 2: If we still have more units than kanji syllables, attach trailing vowel-extension morae (ウ, イ)
 	if (units.length > count) {
 		const merged: string[][] = []
-		for (const unit of units) {
+		for (let idx = 0; idx < units.length; idx += 1) {
+			const unit = units[idx]
 			if (
 				(merged.length > 0)
 				&& (unit.length === 1)
 				&& ((unit[0] === "ウ") || (unit[0] === "イ"))
-				&& ((merged.length + (units.length - units.indexOf(unit))) > count)
+				&& ((merged.length + (units.length - idx)) > count)
 			) {
 				merged[merged.length - 1].push(unit[0])
 			} else {
@@ -238,45 +272,147 @@ const AlignTokenMoraeToSyllables = (
 		: null
 	))
 
-	// Anchor pure-kana syllables onto morae from left to right (and handle kanji runs in between)
+	// Anchor pure-kana runs onto morae with exact backtracking so repeated okurigana (e.g. 冷|や|か, 麗|ら|か, 丸|ま|る) aligns properly
 	const result: string[][] = Array.from({ length: count }, () => [])
+	const failed = new Set<string>()
+	const matchesAt = (pos: number, expected: string[]): boolean => {
+		if ((pos + expected.length) > morae.length) return false
+		for (let offset = 0; offset < expected.length; offset += 1) {
+			if (!MoraEquals(morae[pos + offset], expected[offset])) {
+				return false
+			}
+		}
+		return true
+	}
 
+	const alignExact = (sIdx: number, mIdx: number): boolean => {
+		if (sIdx === count) {
+			return (mIdx === morae.length)
+		}
+		const key = `${sIdx}:${mIdx}`
+		if (failed.has(key)) {
+			return false
+		}
+
+		if (syllableKana[sIdx] !== null) {
+			let kanaEnd = sIdx
+			const runExpected: string[] = []
+			while ((kanaEnd < count) && (syllableKana[kanaEnd] !== null)) {
+				runExpected.push(...syllableKana[kanaEnd]!)
+				kanaEnd += 1
+			}
+			if (matchesAt(mIdx, runExpected) && alignExact(kanaEnd, mIdx + runExpected.length)) {
+				let cursor = mIdx
+				for (let i = sIdx; i < kanaEnd; i += 1) {
+					const len = syllableKana[i]!.length
+					result[i] = morae.slice(cursor, cursor + len)
+					cursor += len
+				}
+				return true
+			}
+			failed.add(key)
+			return false
+		}
+
+		// Contiguous kanji/non-kana run
+		let kanjiEnd = sIdx
+		while ((kanjiEnd < count) && (syllableKana[kanjiEnd] === null)) {
+			kanjiEnd += 1
+		}
+		const runCount = (kanjiEnd - sIdx)
+
+		if (kanjiEnd === count) {
+			const distributed = DistributeMoraeToKanjiRun(morae.slice(mIdx), runCount)
+			for (let i = 0; i < runCount; i += 1) {
+				result[sIdx + i] = distributed[i]
+			}
+			return true
+		}
+
+		let kanaEnd = kanjiEnd
+		const nextKanaRun: string[] = []
+		while ((kanaEnd < count) && (syllableKana[kanaEnd] !== null)) {
+			nextKanaRun.push(...syllableKana[kanaEnd]!)
+			kanaEnd += 1
+		}
+
+		const maxPos = (morae.length - nextKanaRun.length)
+		const minPreferred = Math.min(maxPos + 1, mIdx + runCount)
+		const candidatePositions: number[] = []
+		for (let pos = minPreferred; pos <= maxPos; pos += 1) {
+			if (matchesAt(pos, nextKanaRun)) {
+				candidatePositions.push(pos)
+			}
+		}
+		for (let pos = mIdx; pos < minPreferred && pos <= maxPos; pos += 1) {
+			if (matchesAt(pos, nextKanaRun)) {
+				candidatePositions.push(pos)
+			}
+		}
+
+		for (const pos of candidatePositions) {
+			if (alignExact(kanaEnd, pos + nextKanaRun.length)) {
+				const distributed = DistributeMoraeToKanjiRun(morae.slice(mIdx, pos), runCount)
+				for (let i = 0; i < runCount; i += 1) {
+					result[sIdx + i] = distributed[i]
+				}
+				let cursor = pos
+				for (let i = kanjiEnd; i < kanaEnd; i += 1) {
+					const len = syllableKana[i]!.length
+					result[i] = morae.slice(cursor, cursor + len)
+					cursor += len
+				}
+				return true
+			}
+		}
+
+		failed.add(key)
+		return false
+	}
+
+	if (alignExact(0, 0)) {
+		return result
+	}
+
+	// Fallback greedy alignment when reading does not match pure-kana syllables verbatim
 	let sIdx = 0
 	let mIdx = 0
 	while (sIdx < count) {
 		if (syllableKana[sIdx] !== null) {
 			const expected = syllableKana[sIdx]!
-			// Handle particle は -> ワ mismatch if reading was normalized to ワ
-			const slice = morae.slice(mIdx, mIdx + expected.length)
-			result[sIdx] = slice.length > 0 ? slice : expected
-			mIdx = Math.min(morae.length, mIdx + expected.length)
+			let found = -1
+			for (let pos = mIdx; pos <= (morae.length - expected.length); pos += 1) {
+				if (matchesAt(pos, expected)) {
+					found = pos
+					break
+				}
+			}
+			if (found !== -1) {
+				result[sIdx] = morae.slice(found, found + expected.length)
+				mIdx = found + expected.length
+			} else {
+				const slice = morae.slice(mIdx, mIdx + expected.length)
+				result[sIdx] = slice.length > 0 ? slice : expected
+				mIdx = Math.min(morae.length, mIdx + expected.length)
+			}
 			sIdx += 1
 			continue
 		}
 
-		// Find end of contiguous kanji/non-kana run
 		const runStart = sIdx
 		while ((sIdx < count) && (syllableKana[sIdx] === null)) {
 			sIdx += 1
 		}
 		const runCount = (sIdx - runStart)
 
-		// Find where the next pure-kana syllable (if any) starts in morae
 		let runMoraEnd = morae.length
 		if (sIdx < count) {
 			const nextAnchor = syllableKana[sIdx]!
-			// Search from the earliest possible position after at least 1 mora per kanji (if enough morae exist)
 			const minSearchStart = Math.min(morae.length, mIdx + runCount)
 			let found = -1
-			for (let searchFrom of [minSearchStart, mIdx]) {
+			for (const searchFrom of [minSearchStart, mIdx]) {
 				for (let pos = searchFrom; pos <= (morae.length - nextAnchor.length); pos += 1) {
-					const matches = nextAnchor.every((k, offset) => (
-						(morae[pos + offset] === k)
-						|| ((k === "ハ") && (morae[pos + offset] === "ワ"))
-						|| ((k === "ヘ") && (morae[pos + offset] === "エ"))
-						|| ((k === "ヲ") && (morae[pos + offset] === "オ"))
-					))
-					if (matches) {
+					if (matchesAt(pos, nextAnchor)) {
 						found = pos
 						break
 					}
@@ -299,6 +435,47 @@ const AlignTokenMoraeToSyllables = (
 	return result
 }
 
+const FillEmptyKanjiRomajiBuckets = (romajis: string[]): string[] => {
+	const filled = [...romajis]
+	for (let i = 0; i < filled.length; i += 1) {
+		if (filled[i].length > 0) continue
+
+		// Prefer borrowing a trailing character from the nearest preceding multi-char bucket
+		let donorLeft = -1
+		for (let j = i - 1; j >= 0; j -= 1) {
+			if (filled[j].length > 1) {
+				donorLeft = j
+				break
+			}
+		}
+		if (donorLeft !== -1) {
+			for (let k = donorLeft; k < i; k += 1) {
+				const moved = filled[k].slice(-1)
+				filled[k] = filled[k].slice(0, -1)
+				filled[k + 1] = `${moved}${filled[k + 1]}`
+			}
+			continue
+		}
+
+		// Otherwise borrow a leading character from the nearest following multi-char bucket
+		let donorRight = -1
+		for (let j = i + 1; j < filled.length; j += 1) {
+			if (filled[j].length > 1) {
+				donorRight = j
+				break
+			}
+		}
+		if (donorRight !== -1) {
+			for (let k = donorRight; k > i; k -= 1) {
+				const moved = filled[k].slice(0, 1)
+				filled[k] = filled[k].slice(1)
+				filled[k - 1] = `${filled[k - 1]}${moved}`
+			}
+		}
+	}
+	return filled
+}
+
 const ShouldJoinNextToken = (nextToken: (IpadicFeatures | undefined)): boolean => {
 	if (nextToken === undefined) return false
 	if (nextToken.pos === "助動詞") return true
@@ -308,196 +485,361 @@ const ShouldJoinNextToken = (nextToken: (IpadicFeatures | undefined)): boolean =
 }
 
 export const RomanizeJapaneseSyllables = async (
-	syllables: SyllableMetadata[]
+	syllables: SyllableMetadata[],
+	onTransientFailure?: () => void
 ): Promise<boolean> => {
-	if (syllables.length === 0) {
-		return false
-	}
-
-	// Build full line text & record each syllable's [start, end) character span
-	let fullText = ""
-	const spans: Array<{ start: number; end: number; hadExplicitGap: boolean }> = []
-	for (let i = 0; i < syllables.length; i += 1) {
-		const current = syllables[i]
-		const prev = syllables[i - 1]
-		let hadExplicitGap = false
-
-		if (prev !== undefined && (prev.IsPartOfWord === false)) {
-			const prevLast = prev.Text.charAt(prev.Text.length - 1)
-			const currFirst = current.Text.charAt(0)
-			if (!JapaneseCharRegex.test(prevLast) || !JapaneseCharRegex.test(currFirst)) {
-				fullText += " "
-				hadExplicitGap = true
-			}
-		}
-
-		const start = fullText.length
-		fullText += current.Text
-		const end = fullText.length
-		spans.push({ start, end, hadExplicitGap })
-	}
-
-	let tokens: IpadicFeatures[]
 	try {
-		await KuromojiAnalyzer.init()
-		tokens = await KuromojiAnalyzer.parse(fullText)
-	} catch (error) {
-		console.warn("[BeautifulLyrics] Failed to tokenize Japanese line:", error)
-		return false
-	}
+		if (syllables.length === 0) {
+			return false
+		}
 
-	if (tokens.length === 0) {
-		return false
-	}
+		// Build full line text & record each syllable's [start, end) character span
+		let fullText = ""
+		const spans: Array<{ start: number; end: number; hadExplicitGap: boolean }> = []
+		for (let i = 0; i < syllables.length; i += 1) {
+			const current = syllables[i]
+			const prev = syllables[i - 1]
+			let hadExplicitGap = false
 
-	// Map each Kuromoji token to its character span and matched syllables
-	type MappedToken = {
-		token: IpadicFeatures;
-		syllableIndices: number[];
-		moraBuckets: string[][];
-	}
-	const mappedTokens: MappedToken[] = []
-	let cursor = 0
-	for (const token of tokens) {
-		const tokenStart = fullText.indexOf(token.surface_form, cursor)
-		const start = (tokenStart === -1) ? cursor : tokenStart
-		const end = start + token.surface_form.length
-		cursor = end
-
-		const syllableIndices: number[] = []
-		for (let i = 0; i < spans.length; i += 1) {
-			const span = spans[i]
-			if ((span.end > start) && (span.start < end)) {
-				syllableIndices.push(i)
+			if (prev !== undefined && (prev.IsPartOfWord === false)) {
+				const prevLast = prev.Text.charAt(prev.Text.length - 1)
+				const currFirst = current.Text.charAt(0)
+				if (
+					!OpeningBracketRegex.test(prevLast)
+					&& !ClosingPunctRegex.test(currFirst)
+					&& (!JapaneseCharRegex.test(prevLast) || !JapaneseCharRegex.test(currFirst))
+				) {
+					fullText += " "
+					hadExplicitGap = true
+				}
 			}
+
+			const start = fullText.length
+			fullText += current.Text
+			const end = fullText.length
+			spans.push({ start, end, hadExplicitGap })
 		}
 
-		if (syllableIndices.length === 0) {
-			continue
+		let tokens: IpadicFeatures[]
+		try {
+			await KuromojiAnalyzer.init()
+			tokens = await KuromojiAnalyzer.parse(fullText)
+		} catch (error) {
+			console.warn("[BeautifulLyrics] Failed to tokenize Japanese line:", error)
+			onTransientFailure?.()
+			return false
 		}
 
-		const katakana = GetEffectiveKatakana(token)
-		if (katakana !== undefined) {
-			const tokenSyllables = syllableIndices.map(idx => syllables[idx])
-			const moraBuckets = AlignTokenMoraeToSyllables(tokenSyllables, katakana)
-			mappedTokens.push({ token, syllableIndices, moraBuckets })
-		} else {
-			mappedTokens.push({
-				token,
-				syllableIndices,
-				moraBuckets: syllableIndices.map(idx => [syllables[idx].Text])
-			})
+		if (tokens.length === 0) {
+			return false
 		}
-	}
 
-	// Convert mora buckets to romaji (knowing the next syllable's first romaji for ッ/ン) and update IsPartOfWord
-	const flatMoraEntries: Array<{ syllableIndex: number; morae: string[]; isTokenEnd: boolean; joinNextToken: boolean }> = []
-	for (let tIdx = 0; tIdx < mappedTokens.length; tIdx += 1) {
-		const { syllableIndices, moraBuckets } = mappedTokens[tIdx]
-		const nextToken = mappedTokens[tIdx + 1]?.token
-		const joinNext = ShouldJoinNextToken(nextToken)
-
-		for (let i = 0; i < syllableIndices.length; i += 1) {
-			const isTokenEnd = (i === (syllableIndices.length - 1))
-			flatMoraEntries.push({
-				syllableIndex: syllableIndices[i],
-				morae: moraBuckets[i],
-				isTokenEnd,
-				joinNextToken: (isTokenEnd && joinNext)
-			})
+		// Map each Kuromoji token to its character span and matched syllables
+		type MappedToken = {
+			token: IpadicFeatures;
+			syllableIndices: number[];
+			moraBuckets: string[][];
+			isRaw: boolean;
 		}
-	}
+		const mappedTokens: MappedToken[] = []
+		let cursor = 0
+		for (const token of tokens) {
+			const tokenStart = fullText.indexOf(token.surface_form, cursor)
+			const start = (tokenStart === -1) ? cursor : tokenStart
+			const end = start + token.surface_form.length
+			cursor = end
 
-	let prevRomaji = ""
-	for (let i = 0; i < flatMoraEntries.length; i += 1) {
-		const entry = flatMoraEntries[i]
-		const nextEntry = flatMoraEntries[i + 1]
-		const nextFirstMora = nextEntry?.morae[0]
-		const nextFirstRomaji = (
-			(nextFirstMora !== undefined)
-			? (KatakanaToRomajiMap[nextFirstMora] ?? nextFirstMora)
-			: undefined
-		)
+			const syllableIndices: number[] = []
+			for (let i = 0; i < spans.length; i += 1) {
+				const span = spans[i]
+				if ((span.end > start) && (span.start < end)) {
+					syllableIndices.push(i)
+				}
+			}
 
-		const syllable = syllables[entry.syllableIndex]
-		let romaji: string
-		if (
-			(entry.morae.length === 1)
-			&& (nextEntry !== undefined)
-			&& (nextEntry.morae.length === 1)
-			&& SmallKanaRegex.test(nextEntry.morae[0])
-			&& (`${entry.morae[0]}${nextEntry.morae[0]}` in KatakanaToRomajiMap)
-		) {
-			// Split compound mora (e.g. デ + ィ -> d + i) when LyricsPlus splits small kana into its own syllable
-			const combined = KatakanaToRomajiMap[`${entry.morae[0]}${nextEntry.morae[0]}`]
-			const nextVowels = KatakanaToRomajiMap[nextEntry.morae[0]] ?? ""
-			if (combined.endsWith(nextVowels) && (combined.length > nextVowels.length)) {
-				romaji = combined.slice(0, combined.length - nextVowels.length)
+			if (syllableIndices.length === 0) {
+				continue
+			}
+
+			const katakana = GetEffectiveKatakana(token)
+			if (katakana !== undefined) {
+				const tokenSyllables = syllableIndices.map(idx => syllables[idx])
+				const moraBuckets = AlignTokenMoraeToSyllables(tokenSyllables, katakana)
+				mappedTokens.push({ token, syllableIndices, moraBuckets, isRaw: false })
 			} else {
-				romaji = combined
+				mappedTokens.push({
+					token,
+					syllableIndices,
+					moraBuckets: syllableIndices.map(idx => {
+						const span = spans[idx]
+						const overlapStart = Math.max(span.start, start) - span.start
+						const overlapEnd = Math.min(span.end, end) - span.start
+						const overlapText = syllables[idx].Text.slice(overlapStart, overlapEnd)
+						return overlapText.length > 0 ? [overlapText] : []
+					}),
+					isRaw: true
+				})
 			}
-		} else {
-			romaji = MoraeToRomaji(entry.morae, nextFirstRomaji, prevRomaji)
-		}
-		if (romaji.length > 0) {
-			syllable.RomanizedText = romaji
-			prevRomaji = romaji
 		}
 
-		// Group syllables belonging to the same Japanese word (so `bokura`, `kokomade`, `kowakunakatta` join cleanly)
-		if (JapaneseCharRegex.test(syllable.Text)) {
-			// If the next syllable inside a conjunction token is trailing particle は (e.g. 本当 + は), keep a word gap
+		const didRomanize = mappedTokens.some(t => !t.isRaw)
+		if (!didRomanize) {
+			return false
+		}
+
+		// Convert mora buckets to romaji (knowing the next syllable's first romaji for ッ/ン) and update IsPartOfWord
+		type FlatMoraEntry = {
+			tokenIndex: number;
+			syllableIndex: number;
+			morae: string[];
+			isRaw: boolean;
+			isTokenEnd: boolean;
+			joinNextToken: boolean;
+			tokenSurface: string;
+			romaji: string;
+		}
+		const flatMoraEntries: FlatMoraEntry[] = []
+		for (let tIdx = 0; tIdx < mappedTokens.length; tIdx += 1) {
+			const { token, syllableIndices, moraBuckets, isRaw } = mappedTokens[tIdx]
+			const nextToken = mappedTokens[tIdx + 1]?.token
+			const joinNext = ShouldJoinNextToken(nextToken)
+
+			for (let i = 0; i < syllableIndices.length; i += 1) {
+				const isTokenEnd = (i === (syllableIndices.length - 1))
+				flatMoraEntries.push({
+					tokenIndex: tIdx,
+					syllableIndex: syllableIndices[i],
+					morae: moraBuckets[i],
+					isRaw,
+					isTokenEnd,
+					joinNextToken: (isTokenEnd && joinNext),
+					tokenSurface: token.surface_form,
+					romaji: ""
+				})
+			}
+		}
+
+		let prevRomaji = ""
+		let nextOverrideRomaji: (string | undefined) = undefined
+		for (let i = 0; i < flatMoraEntries.length; i += 1) {
+			const entry = flatMoraEntries[i]
+			const nextEntry = flatMoraEntries[i + 1]
+			let nextFirstRomaji: (string | undefined) = undefined
+			if (nextEntry !== undefined && !nextEntry.isRaw && nextEntry.morae.length > 0) {
+				const nextMergedFirst = MergeDigraphMorae(nextEntry.morae)[0]
+				if (nextMergedFirst !== undefined) {
+					nextFirstRomaji = (KatakanaToRomajiMap[nextMergedFirst] ?? nextMergedFirst)
+				}
+			}
+
+			let romaji: string
+			if (nextOverrideRomaji !== undefined) {
+				romaji = nextOverrideRomaji
+				nextOverrideRomaji = undefined
+			} else if (entry.isRaw) {
+				romaji = entry.morae.join("")
+			} else {
+				const lastMora = entry.morae[entry.morae.length - 1]
+				const nextFirstMora = nextEntry?.morae[0]
+				if (
+					(lastMora !== undefined)
+					&& (nextEntry !== undefined)
+					&& !nextEntry.isRaw
+					&& (nextEntry.morae.length === 1)
+					&& (nextFirstMora !== undefined)
+					&& SmallKanaRegex.test(nextFirstMora)
+					&& SmallKanaRegex.test(syllables[nextEntry.syllableIndex].Text)
+					&& (`${lastMora}${nextFirstMora}` in KatakanaToRomajiMap)
+				) {
+					// Split compound mora (e.g. シ + ャ -> sh + a, チ + ョ -> ch + o, デ + ィ -> d + i)
+					const prefixRomaji = (
+						entry.morae.length > 1
+						? MoraeToRomaji(entry.morae.slice(0, -1), KatakanaToRomajiMap[`${lastMora}${nextFirstMora}`], prevRomaji)
+						: ""
+					)
+					const combined = KatakanaToRomajiMap[`${lastMora}${nextFirstMora}`]
+					const nextSuffix = KatakanaToRomajiMap[nextFirstMora] ?? ""
+					const fallbackVowel = SmallKanaFallbackVowel[nextFirstMora]
+					if (combined.endsWith(nextSuffix) && (combined.length > nextSuffix.length)) {
+						romaji = `${prefixRomaji}${combined.slice(0, combined.length - nextSuffix.length)}`
+						nextOverrideRomaji = nextSuffix
+					} else if (
+						(fallbackVowel !== undefined)
+						&& combined.endsWith(fallbackVowel)
+						&& (combined.length > fallbackVowel.length)
+					) {
+						romaji = `${prefixRomaji}${combined.slice(0, combined.length - fallbackVowel.length)}`
+						nextOverrideRomaji = fallbackVowel
+					} else {
+						romaji = `${prefixRomaji}${combined}`
+					}
+				} else {
+					romaji = MoraeToRomaji(entry.morae, nextFirstRomaji, prevRomaji)
+				}
+			}
+
+			entry.romaji = romaji
+			if (!entry.isRaw && romaji.length > 0) {
+				prevRomaji = romaji
+			}
+		}
+
+		// Prevent empty mora buckets inside a multi-syllable kanji token (e.g. 百|舌|鳥 -> mo|z|u) from leaking raw kanji
+		let entryStart = 0
+		while (entryStart < flatMoraEntries.length) {
+			const tokenIndex = flatMoraEntries[entryStart].tokenIndex
+			let entryEnd = entryStart + 1
+			while ((entryEnd < flatMoraEntries.length) && (flatMoraEntries[entryEnd].tokenIndex === tokenIndex)) {
+				entryEnd += 1
+			}
+			const tokenEntries = flatMoraEntries.slice(entryStart, entryEnd)
+			if (!tokenEntries[0].isRaw && tokenEntries.length > 1 && tokenEntries.some(e => e.romaji.length === 0)) {
+				const filled = FillEmptyKanjiRomajiBuckets(tokenEntries.map(e => e.romaji))
+				for (let k = 0; k < tokenEntries.length; k += 1) {
+					tokenEntries[k].romaji = filled[k]
+				}
+			}
+			entryStart = entryEnd
+		}
+
+		// Accumulate romaji per syllable (avoiding multi-token overwrites like 君は -> wa or 世界！ -> ！)
+		const accumulated = new Map<number, { text: string; lastSurface: string; lastJoinNext: boolean }>()
+		const touchedSyllables = new Set<number>()
+		for (let i = 0; i < flatMoraEntries.length; i += 1) {
+			const entry = flatMoraEntries[i]
+			const nextEntry = flatMoraEntries[i + 1]
+			const syllable = syllables[entry.syllableIndex]
+			touchedSyllables.add(entry.syllableIndex)
+
+			if (entry.romaji.length > 0) {
+				const existing = accumulated.get(entry.syllableIndex)
+				if (existing === undefined) {
+					accumulated.set(entry.syllableIndex, {
+						text: entry.romaji,
+						lastSurface: entry.tokenSurface,
+						lastJoinNext: entry.joinNextToken
+					})
+				} else {
+					const joinCurrent = (existing.lastJoinNext || ShouldJoinNextToken(mappedTokens[entry.tokenIndex]?.token))
+					const addSpace = NeedsSpaceBetween(existing.lastSurface, entry.tokenSurface, joinCurrent)
+					existing.text += `${addSpace ? " " : ""}${entry.romaji}`
+					existing.lastSurface = entry.tokenSurface
+					existing.lastJoinNext = entry.joinNextToken
+				}
+			}
+
+			// Group syllables belonging to the same Japanese word (so `bokura`, `kokomade`, `kowakunakatta` join cleanly)
+			const syllableTrimmed = syllable.Text.trim()
 			const nextSyllable = (nextEntry !== undefined) ? syllables[nextEntry.syllableIndex] : undefined
-			const isBeforeTrailingWaParticle = (
-				!entry.isTokenEnd
-				&& (nextEntry?.isTokenEnd === true)
-				&& (nextSyllable?.Text === "は")
-				&& (nextEntry.morae.length === 1)
-				&& (nextEntry.morae[0] === "ワ")
+			const isBeforeClosingPunct = (
+				(nextSyllable !== undefined)
+				&& ClosingPunctRegex.test(nextSyllable.Text.trim())
 			)
-			if ((!entry.isTokenEnd && !isBeforeTrailingWaParticle) || entry.joinNextToken) {
-				syllable.IsPartOfWord = true
-			} else {
-				syllable.IsPartOfWord = false
+			const isOpeningBracket = OpeningBracketRegex.test(syllableTrimmed)
+			if (JapaneseCharRegex.test(syllable.Text) || isOpeningBracket || (ClosingPunctRegex.test(syllableTrimmed) && isBeforeClosingPunct)) {
+				// If the next syllable inside a conjunction token is trailing particle は (e.g. 本当 + は), keep a word gap
+				const isBeforeTrailingWaParticle = (
+					!entry.isTokenEnd
+					&& (nextEntry?.isTokenEnd === true)
+					&& (nextSyllable?.Text === "は")
+					&& (nextEntry.morae.length === 1)
+					&& (nextEntry.morae[0] === "ワ")
+				)
+				if ((!entry.isTokenEnd && !isBeforeTrailingWaParticle) || entry.joinNextToken || isBeforeClosingPunct || isOpeningBracket) {
+					syllable.IsPartOfWord = true
+				} else {
+					syllable.IsPartOfWord = false
+				}
 			}
 		}
-	}
 
-	return true
+		for (const idx of touchedSyllables) {
+			const acc = accumulated.get(idx)
+			if (acc !== undefined) {
+				syllables[idx].RomanizedText = acc.text
+			} else if (JapaneseCharRegex.test(syllables[idx].Text)) {
+				// Ensure kanji/kana syllable does not stay unset when token had no usable chars left
+				syllables[idx].RomanizedText = ""
+			}
+		}
+
+		return true
+	} catch (error) {
+		console.warn("[BeautifulLyrics] Unexpected Japanese syllable romanization failure:", error)
+		return false
+	}
 }
 
 export const RomanizeJapaneseLineText = async (
-	text: string
+	text: string,
+	onTransientFailure?: () => void
 ): Promise<(string | undefined)> => {
 	try {
-		await KuromojiAnalyzer.init()
-		const tokens = await KuromojiAnalyzer.parse(text)
+		try {
+			await KuromojiAnalyzer.init()
+		} catch (error) {
+			console.warn("[BeautifulLyrics] Failed to initialize Kuromoji:", error)
+			onTransientFailure?.()
+			return undefined
+		}
+
+		let tokens: IpadicFeatures[]
+		try {
+			tokens = await KuromojiAnalyzer.parse(text)
+		} catch (error) {
+			console.warn("[BeautifulLyrics] Failed to tokenize Japanese line text:", error)
+			onTransientFailure?.()
+			return undefined
+		}
+
 		if (tokens.length === 0) {
 			return undefined
 		}
 
 		const parts: string[] = []
+		let prevSurface = ""
+		let prevRomaji = ""
 		for (let i = 0; i < tokens.length; i += 1) {
 			const token = tokens[i]
-			const nextToken = tokens[i + 1]
+			if (token.surface_form.trim().length === 0) {
+				continue
+			}
+
+			// Peek past whitespace tokens so ッ/ン still see the next real token's onset
+			let nextNonSpaceToken: (IpadicFeatures | undefined) = undefined
+			for (let j = i + 1; j < tokens.length; j += 1) {
+				if (tokens[j].surface_form.trim().length > 0) {
+					nextNonSpaceToken = tokens[j]
+					break
+				}
+			}
+
 			const katakana = GetEffectiveKatakana(token)
 			const piece = (
 				(katakana !== undefined)
 				? MoraeToRomaji(
 					SplitKatakanaIntoMorae(katakana),
 					(() => {
-						const nextKana = (nextToken !== undefined) ? GetEffectiveKatakana(nextToken) : undefined
+						const nextKana = (nextNonSpaceToken !== undefined) ? GetEffectiveKatakana(nextNonSpaceToken) : undefined
 						const nextMora = (nextKana !== undefined) ? SplitKatakanaIntoMorae(nextKana)[0] : undefined
 						return (nextMora !== undefined) ? (KatakanaToRomajiMap[nextMora] ?? nextMora) : undefined
-					})()
+					})(),
+					prevRomaji
 				)
 				: token.surface_form
 			)
 
-			if (parts.length > 0 && !ShouldJoinNextToken(token) && piece.trim().length > 0 && parts[parts.length - 1].trim().length > 0) {
+			if (piece.trim().length === 0) {
+				continue
+			}
+			if (parts.length > 0 && NeedsSpaceBetween(prevSurface, token.surface_form, ShouldJoinNextToken(token))) {
 				parts.push(" ")
 			}
 			parts.push(piece)
+			prevSurface = token.surface_form
+			if (katakana !== undefined && piece.length > 0) {
+				prevRomaji = piece
+			}
 		}
 
 		return parts.join("").replace(/\s+/g, " ").trim()

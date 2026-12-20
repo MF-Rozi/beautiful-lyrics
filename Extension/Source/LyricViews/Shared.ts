@@ -143,11 +143,14 @@ const GenerateBlurredCoverArt = async () => {
 		image.src = coverArt
 		await image.decode()
 
-		const originalSize = Math.min(image.width, image.height) // Crop to a square
-		if (originalSize <= 0) {
+		const sourceSize = Math.min(image.width, image.height) // Crop to a square
+		if (sourceSize <= 0) {
 			return
 		}
-		const blurExtent = Math.ceil(3 * 40) // Blur spread extent
+		// Downscale cover art before applying heavy canvas blur (saves huge CPU/GPU work for ambient background)
+		const originalSize = Math.min(sourceSize, 160)
+		const blurRadius = Math.max(8, Math.round(originalSize * 0.12))
+		const blurExtent = Math.ceil(3 * blurRadius) // Blur spread extent
 
 		// Create a square canvas to crop the image into a circle
 		const circleCanvas = new OffscreenCanvas(originalSize, originalSize)
@@ -162,8 +165,8 @@ const GenerateBlurredCoverArt = async () => {
 		// Draw the original image inside the circular clip
 		circleCtx.drawImage(
 			image,
-			((image.width - originalSize) / 2), ((image.height - originalSize) / 2),
-			originalSize, originalSize,
+			((image.width - sourceSize) / 2), ((image.height - sourceSize) / 2),
+			sourceSize, sourceSize,
 			0, 0,
 			originalSize, originalSize
 		)
@@ -174,7 +177,7 @@ const GenerateBlurredCoverArt = async () => {
 		const blurredCanvas = new OffscreenCanvas(expandedSize, expandedSize)
 		const blurredCtx = blurredCanvas.getContext('2d')!
 
-		blurredCtx.filter = `hue-rotate(${placeholderHueShift ?? 0}deg) blur(${40}px)`
+		blurredCtx.filter = `hue-rotate(${placeholderHueShift ?? 0}deg) blur(${blurRadius}px)`
 
 		// Draw the cropped circular image in the center of the expanded canvas
 		blurredCtx.drawImage(circleCanvas, (padding / 2), (padding / 2))
@@ -232,9 +235,9 @@ export const ApplyDynamicBackground = (element: HTMLElement, maid: Maid) => {
 		}
 	}
 
-	const renderer = new THREE.WebGLRenderer({ alpha: true })
+	const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: false, powerPreference: "low-power" })
 	const rendererElement = renderer.domElement
-	renderer.setPixelRatio(globalThis.devicePixelRatio)
+	renderer.setPixelRatio(1)
 	rendererElement.classList.add(`${BackgroundClassName}-Container`)
 	maid.Give(
 		() => {
@@ -249,8 +252,9 @@ export const ApplyDynamicBackground = (element: HTMLElement, maid: Maid) => {
 	const UpdateBackgroundImages = () => {
 		const sourceCanvas = Blurred_CovertArt ?? GetFallbackCoverArtCanvas()
 		const nextTexture = new THREE.CanvasTexture(sourceCanvas)
-		nextTexture.minFilter = THREE.NearestFilter
-		nextTexture.magFilter = THREE.NearestFilter
+		nextTexture.minFilter = THREE.LinearFilter
+		nextTexture.magFilter = THREE.LinearFilter
+		nextTexture.generateMipmaps = false
 		nextTexture.needsUpdate = true
 
 		const previousTexture = currentTexture
@@ -259,51 +263,101 @@ export const ApplyDynamicBackground = (element: HTMLElement, maid: Maid) => {
 		if (previousTexture !== undefined) {
 			previousTexture.dispose()
 		}
-		renderer.render(renderScene, RenderCamera)
+		if (!document.hidden && (renderWidth > 0) && (renderHeight > 0)) {
+			renderer.render(renderScene, RenderCamera)
+		}
 	}
-	UpdateBackgroundImages()
-	maid.Give(CoverArtBlurred.Connect(UpdateBackgroundImages))
 
+	let renderWidth = 0
+	let renderHeight = 0
 	{
+		const BackgroundRenderScale = 0.25
+		const MaxRenderDimension = 320
 		const UpdateDimensions = () => {
 			const width = element.clientWidth
 			const height = element.clientHeight
-			renderer.setSize(width, height)
-	
-			const scaledWidth = (width * globalThis.devicePixelRatio)
-			const scaledHeight = (height * globalThis.devicePixelRatio)
-	
-			const largestAxis = ((scaledWidth > scaledHeight) ? "X" : "Y")
-			const largestAxisSize = ((scaledWidth > scaledHeight) ? scaledWidth : scaledHeight)
+			if ((width <= 0) || (height <= 0)) {
+				renderWidth = 0
+				renderHeight = 0
+				return
+			}
 
-			materialUniforms.BackgroundCircleOrigin.value.set((scaledWidth / 2), (scaledHeight / 2))
+			const maxSide = Math.max(width, height)
+			const scale = Math.min(BackgroundRenderScale, (MaxRenderDimension / maxSide))
+			const nextWidth = Math.max(32, Math.round(width * scale))
+			const nextHeight = Math.max(32, Math.round(height * scale))
+			if ((nextWidth === renderWidth) && (nextHeight === renderHeight)) {
+				return
+			}
+			renderWidth = nextWidth
+			renderHeight = nextHeight
+
+			// Keep CSS width/height at 100% while shading a compact blurred buffer (~16x-40x less GPU fillrate)
+			renderer.setSize(renderWidth, renderHeight, false)
+	
+			const largestAxis = ((renderWidth > renderHeight) ? "X" : "Y")
+			const largestAxisSize = ((renderWidth > renderHeight) ? renderWidth : renderHeight)
+
+			materialUniforms.BackgroundCircleOrigin.value.set((renderWidth / 2), (renderHeight / 2))
 			materialUniforms.BackgroundCircleRadius.value = (largestAxisSize * 1.5)
 
-			materialUniforms.CenterCircleOrigin.value.set((scaledWidth / 2), (scaledHeight / 2))
+			materialUniforms.CenterCircleOrigin.value.set((renderWidth / 2), (renderHeight / 2))
 			materialUniforms.CenterCircleRadius.value = (
 				largestAxisSize
 				* ((largestAxis === "X") ? 1 : 0.75)
 			)
 	
-			materialUniforms.LeftCircleOrigin.value.set(0, scaledHeight)
+			materialUniforms.LeftCircleOrigin.value.set(0, renderHeight)
 			materialUniforms.LeftCircleRadius.value = (largestAxisSize * 0.75)
 			
-			materialUniforms.RightCircleOrigin.value.set(scaledWidth, 0)
+			materialUniforms.RightCircleOrigin.value.set(renderWidth, 0)
 			materialUniforms.RightCircleRadius.value = (
 				largestAxisSize
 				* ((largestAxis === "X") ? 0.65 : 0.5)
 			)
+
+			if (!document.hidden) {
+				renderer.render(renderScene, RenderCamera)
+			}
 		}
-		maid.Give(OnPreRender(UpdateDimensions))
+		UpdateDimensions()
+		maid.Give(OnPreRender(UpdateDimensions), "InitialDimensions")
 		const sizeObserver = maid.Give(new ResizeObserver(UpdateDimensions))
 		sizeObserver.observe(element)
 	}
 
+	UpdateBackgroundImages()
+	maid.Give(CoverArtBlurred.Connect(UpdateBackgroundImages))
+
+	// Render ambient background at ~24 FPS and pause completely when window/tab is hidden; keyed in Maid to prevent leak
+	const TargetFrameIntervalMs = (1000 / 24)
+	let lastRenderAt = 0
 	const RenderUpdate = () => {
-		materialUniforms.Time.value = (performance.now() / 3500)
-		renderer.render(renderScene, RenderCamera)
-		maid.Give(OnPreRender(RenderUpdate))
+		if (document.hidden) {
+			return
+		}
+		const now = performance.now()
+		if (
+			(renderWidth > 0)
+			&& (renderHeight > 0)
+			&& ((now - lastRenderAt) >= TargetFrameIntervalMs)
+		) {
+			lastRenderAt = now
+			materialUniforms.Time.value = (now / 3500)
+			renderer.render(renderScene, RenderCamera)
+		}
+		maid.Give(OnPreRender(RenderUpdate), "RenderLoop")
 	}
+	const OnVisibilityChange = () => {
+		if (document.hidden) {
+			maid.Clean("RenderLoop")
+		} else {
+			lastRenderAt = 0
+			maid.Give(OnPreRender(RenderUpdate), "RenderLoop")
+		}
+	}
+	document.addEventListener("visibilitychange", OnVisibilityChange)
+	maid.Give(() => document.removeEventListener("visibilitychange", OnVisibilityChange))
 	RenderUpdate()
 
 	element.prepend(renderer.domElement)

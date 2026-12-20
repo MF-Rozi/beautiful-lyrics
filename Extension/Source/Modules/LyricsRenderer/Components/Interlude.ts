@@ -235,12 +235,9 @@ export default class InterludeVisual implements SyncedVocals, Giveable {
 			Springs: CreateMainSprings()
 		}
 
-		// Define our start/end times
+		// Define our start/end times (guard against zero/negative duration)
 		this.StartTime = interludeMetadata.StartTime
-		this.Duration = (
-			interludeMetadata.EndTime
-			- this.StartTime
-		)
+		this.Duration = Math.max(0.01, (interludeMetadata.EndTime - this.StartTime))
 
 		// Create our splines
 		{
@@ -499,7 +496,11 @@ export default class InterludeVisual implements SyncedVocals, Giveable {
 	public Animate(songTimestamp: number, deltaTime: number, isImmediate?: true) {
 		// Determine our relative time elements
 		const relativeTime = (songTimestamp - this.StartTime)
-		const timeScale = Clamp((relativeTime / this.Duration), 0, 1)
+		const timeScale = (
+			(this.Duration > 0)
+			? Clamp((relativeTime / this.Duration), 0, 1)
+			: ((relativeTime >= 0) ? 1 : 0)
+		)
 
 		// Determine if we should update our visual-states
 		const pastStart = (relativeTime >= 0), beforeEnd = (relativeTime <= this.Duration)

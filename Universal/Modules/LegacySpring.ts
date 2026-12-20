@@ -8,7 +8,8 @@ const Cos = Math.cos
 const Sqrt = Math.sqrt
 
 // Behavior Constants
-const SleepEpsilon = 0.1 // Determines how far away from our Final value can be considered "sleeping"/"met"
+const SleepPositionEpsilon = 2e-3 // Position threshold small enough for Scale (0.075 span) & YOffset (0.027 span)
+const SleepVelocityEpsilon = 5e-3 // Require velocity to settle so underdamped springs don't sleep mid-crossing
 
 // Class
 class Spring {
@@ -93,7 +94,17 @@ class Spring {
 		this.Position = newPosition
 		this.Velocity = newVelocity
 
-		this.Sleeping = (Math.abs(final - newPosition) <= SleepEpsilon)
+		if (
+			(Math.abs(final - newPosition) <= SleepPositionEpsilon)
+			&& (Math.abs(newVelocity) <= SleepVelocityEpsilon)
+		) {
+			this.Position = final
+			this.Velocity = 0
+			this.Sleeping = true
+			return final
+		}
+
+		this.Sleeping = false
 
 		return newPosition
 	}

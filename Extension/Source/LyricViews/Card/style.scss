@@ -138,10 +138,15 @@
 		.ContentContainer {
 			display: block;
 			width: 100cqw;
-			height: 25cqh;
+			height: min(25cqh, 250px);
 			container-type: size;
 
 			z-index: 100;
+
+			.Lyrics {
+				margin-top: 8px;
+				margin-bottom: 110px;
+			}
 		}
 	}
 }

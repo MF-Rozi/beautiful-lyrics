@@ -167,9 +167,13 @@ export default class LineVocals implements SyncedVocals, Giveable {
 
 	// Public Methods
 	public Animate(songTimestamp: number, deltaTime: number, isImmediate?: true) {
-		// Determine our relative time elements
+		// Determine our relative time elements (guard zero-duration lines against 0/0 = NaN)
 		const relativeTime = (songTimestamp - this.StartTime)
-		const timeScale = Clamp((relativeTime / this.Duration), 0, 1)
+		const timeScale = (
+			(this.Duration > 0)
+			? Clamp((relativeTime / this.Duration), 0, 1)
+			: ((relativeTime >= 0) ? 1 : 0)
+		)
 
 		// Determine if we should update our visual-states
 		const pastStart = (relativeTime >= 0), beforeEnd = (relativeTime <= this.Duration)

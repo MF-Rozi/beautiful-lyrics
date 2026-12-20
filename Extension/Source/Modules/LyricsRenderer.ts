@@ -33,12 +33,13 @@ export default class LyricsRenderer implements Giveable {
 		parentContainer: HTMLDivElement,
 		transformedLyrics: TransformedLyrics, isRomanized: boolean
 	) {
-		// Create our containers
+		// Create our containers and mount early so LyricsScroller measures real layout dimensions
 		const scrollContainer = this.Maid.Give(document.createElement("div"))
 		scrollContainer.classList.add("LyricsScrollContainer")
 		const lyricsContainer = this.Maid.Give(document.createElement("div"))
 		lyricsContainer.classList.add("Lyrics")
 		scrollContainer.appendChild(lyricsContainer)
+		parentContainer.appendChild(scrollContainer)
 
 		// Now set our natural-alignment
 		lyricsContainer.classList.add(`NaturallyAligned${transformedLyrics.NaturalAlignment}`)
@@ -231,8 +232,7 @@ export default class LyricsRenderer implements Giveable {
 			}
 		}
 
-		// Now parent our container
-		parentContainer.appendChild(scrollContainer)
+		// Scroll container was already attached to parentContainer above before LyricsScroller init
 	}
 
 	// Private Methods

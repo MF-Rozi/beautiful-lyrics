@@ -31,13 +31,14 @@
 
 /* Lyrics Container */
 .Lyrics {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 
 	width: 100cqw;
-	height: 0;
+	height: auto;
 
-	container-type: size;
+	container-type: inline-size;
 
 	--vocal-idle-opacity: 0.51;
 	--vocal-active-opacity: 1;
@@ -49,9 +50,6 @@
 	--vocal-lyrics-scale: 7;
 	--maximum-lyrics-size: 3.5rem;
 	--minimum-lyrics-size: 1.85rem;
-
-	will-change: transform;
-	contain: layout paint;
 }
 
 /* Group */
@@ -76,8 +74,7 @@
 	margin-top: 1cqw;
 	margin-bottom: 1cqw;
 
-	will-change: transform;
-	contain: layout paint;
+	contain: layout style;
 }
 
 .VocalsGroup:is(button) {
@@ -160,8 +157,11 @@
 			calc(1cqw * var(--vocal-lyrics-scale)),
 			var(--maximum-lyrics-size));
 
-	will-change: transform, opacity;
-	contain: layout paint;
+	contain: layout style;
+}
+
+.Vocals.Active {
+	will-change: opacity;
 }
 
 .Lyrics .Vocals {
@@ -273,12 +273,11 @@
 	background-clip: text;
 	-webkit-text-fill-color: transparent;
 	-webkit-background-clip: text;
-
-	will-change: text-shadow, background-image;
 }
 
 /* We only need the gradient when we've active */
 .Vocals.Active .Synced {
+	will-change: transform;
 	background-image: linear-gradient(var(--gradient-angle),
 			rgba(var(--gradient-color),
 				var(--gradient-color),
@@ -312,8 +311,9 @@
 }
 
 .Vocals.Lead .Line {
-	transition: background-color 0.3s cubic-bezier(0.61, 1, 0.88, 1);
-	transition: scale 0.1s cubic-bezier(0.37, 0, 0.63, 1);
+	transition:
+		background-color 0.3s cubic-bezier(0.61, 1, 0.88, 1),
+		scale 0.1s cubic-bezier(0.37, 0, 0.63, 1);
 }
 
 .Vocals.Lead.Active .Line {
@@ -366,8 +366,6 @@
 .Letter {
 	/* Allows each letter to be side-by-side */
 	display: inline-block;
-
-	will-change: text-shadow, background-image, transform;
 }
 
 /* Spotify */

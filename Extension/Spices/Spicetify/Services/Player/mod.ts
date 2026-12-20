@@ -5,7 +5,7 @@ import type TrackMetadata from "../../Types/App/TrackMetadata.ts"
 // Web-Modules
 import { Signal, type Event } from "@Universal/Modules/Signal.ts"
 import { Maid } from "@Universal/Modules/Maid.ts"
-import { Defer, Timeout } from "@Universal/Modules/Scheduler.ts"
+import { Defer, OnPreRender, Timeout } from "@Universal/Modules/Scheduler.ts"
 
 // Spicetify Services
 import {
@@ -17,6 +17,7 @@ import { GetExpireStore } from '../Cache.ts'
 
 // Our Modules
 import {
+	ROMANIZER_VERSION,
 	TransformProviderLyrics,
 	type ProviderLyrics, type TransformedLyrics, type RomanizedLanguage
 } from "./LyricUtilities.ts"
@@ -150,7 +151,11 @@ export const SetIsPlaying = (isPlaying: boolean): (false | void) => (
 	(isPlaying !== IsPlaying)
 	&& (isPlaying ? SpotifyPlayer.play() : SpotifyPlayer.pause())
 )
-export const SeekTo = (timestamp: number): void => SpotifyPlayer.seek(timestamp * 1000)
+let pendingSeekExpiresAt: number = 0
+export const SeekTo = (timestamp: number): void => {
+	pendingSeekExpiresAt = (performance.now() + 750)
+	SpotifyPlayer.seek(timestamp * 1000)
+}
 export const GetTimestampString = (): string => {
 	if (Song?.Type === "DJ") {
 		throw new Error("Cannot get Timestamp of a DJ track")
@@ -350,7 +355,7 @@ const ProviderLyricsStore = GetExpireStore<ProviderLyrics | false>(
 	true
 )
 const TransformedLyricsStore = GetExpireStore<TransformedLyrics | false>(
-	"Player_TransformedLyrics", 5,
+	"Player_TransformedLyrics", ROMANIZER_VERSION,
 	{
 		Duration: 1,
 		Unit: "Months"
@@ -730,19 +735,20 @@ OnSpotifyReady.then(
 		// Handle playing updates
 		{
 			const Update = () => {
-				// If we have no data, then wait until we do
-				if ((SpotifyPlayer.data === undefined) || (SpotifyPlayer.data === null)) {
+				const state = SpotifyPlatform.PlayerAPI?._state
+				const rawPaused = (
+					(typeof state?.isPaused === "boolean")
+					? state.isPaused
+					: SpotifyPlayer.data?.isPaused
+				)
+				if (typeof rawPaused !== "boolean") {
 					return PlayerMaid.Give(Defer(Update), "PlayingUpdate")
 				}
 
-				// Now fire our event
-				const isPaused = SpotifyPlayer.data.isPaused
-				if (IsPlaying === isPaused) {
-					// Trigger an update and reflect our new state
-					IsPlaying = !isPaused
+				if (IsPlaying === rawPaused) {
+					IsPlaying = !rawPaused
 					IsPlayingChangedSignal.Fire()
 
-					// If we pause then stop our automatic-sync since we are guaranteed to be synced on play
 					if (IsPlaying === false) {
 						PlayerMaid.Clean("AutomaticSync")
 					}
@@ -750,139 +756,200 @@ OnSpotifyReady.then(
 			}
 			Update()
 			SpotifyPlayer.addEventListener("onplaypause", Update)
-			PlayerMaid.Give(() => SpotifyPlayer.removeEventListener("onplaypause", Update))
+			SpotifyPlatform.PlayerAPI._events.addListener("update", Update)
+			PlayerMaid.Give(() => {
+				SpotifyPlayer.removeEventListener("onplaypause", Update)
+				SpotifyPlatform.PlayerAPI._events.removeListener("update", Update)
+			})
 		}
 
 		// Handle timestamp updates
 		{
-			// Handle position syncing
-			type SyncedPostiion = ({ StartedSyncAt?: number; Position: number; })
-			let syncedPosition: (SyncedPostiion | undefined)
+			const GetLivePlaybackState = (): ({
+				positionSeconds: number;
+				speed: number;
+				isPaused: boolean;
+				isBuffering: boolean;
+			} | undefined) => {
+				const state = SpotifyPlatform.PlayerAPI?._state
+				if (
+					(state === undefined)
+					|| (state === null)
+					|| (typeof state.positionAsOfTimestamp !== "number")
+					|| !Number.isFinite(state.positionAsOfTimestamp)
+				) {
+					return undefined
+				}
 
-			const syncTimings = [0.05, 0.1, 0.15, 0.75]
-			let canSyncNonLocalTimestamp = (IsPlaying ? syncTimings.length : 0)
-			SongChangedSignal.Connect(() => canSyncNonLocalTimestamp = syncTimings.length)
-			IsPlayingChangedSignal.Connect(() => canSyncNonLocalTimestamp = (IsPlaying ? syncTimings.length : 0))
-
-			const RequestPositionSync = () => {
-				const startedAt = performance.now()
-				const isLocallyPlaying = SpotifyPlatform.PlaybackAPI._isLocal
-				return (
-					/*
-						IsLocal determines whether or not we are playing on the current device
-						OR if we are playing on a different device (device switching).
-
-						For local playback, we can use the Clients C++ Transport to get the current position.
-						Otherwise, we have to request for a timestamp resync to get the current position.
-					*/
-					isLocallyPlaying
-					? (
-						(SpotifyPlatform.PlayerAPI._contextPlayer.getPositionState({}) as Promise<{position: bigint}>)
-						.then(({ position }) => ({ StartedSyncAt: startedAt, Position: Number(position) }))
-					)
-					: (
-						(
-							(canSyncNonLocalTimestamp > 0) ? SpotifyPlatform.PlayerAPI._contextPlayer.resume({})
-							: Promise.resolve()
-						)
-						.then(
-							() => {
-								canSyncNonLocalTimestamp = Math.max(0, (canSyncNonLocalTimestamp - 1))
-								return (
-									IsPlaying ? {
-										StartedSyncAt: startedAt,
-										Position: (
-											SpotifyPlatform.PlayerAPI._state.positionAsOfTimestamp
-											+ (Date.now() - SpotifyPlatform.PlayerAPI._state.timestamp)
-										)
-									}
-									: { Position: SpotifyPlatform.PlayerAPI._state.positionAsOfTimestamp }
-								)
-							}
-						)
-					)
+				const isPaused = (state.isPaused === true)
+				const isBuffering = (state.isBuffering === true)
+				const rawSpeed = (
+					((typeof state.speed === "number") && Number.isFinite(state.speed) && (state.speed > 0))
+					? state.speed
+					: 1
 				)
-				.then((position: SyncedPostiion) => syncedPosition = position )
-				.then(
-					() => PlayerMaid.Give(
-						Timeout(
-							(
-								isLocallyPlaying ? (1 / 30)
-								: (
-									(canSyncNonLocalTimestamp === 0) ? (1 / 30)
-									: syncTimings[syncTimings.length - canSyncNonLocalTimestamp]
-								)
-							), RequestPositionSync
-						),
-						"TimestampPositionSync"
-					)
+				const activeSpeed = (isPaused || isBuffering) ? 0 : rawSpeed
+				const elapsedMs = (
+					(activeSpeed > 0) && (typeof state.timestamp === "number") && Number.isFinite(state.timestamp)
+					? (Math.max(0, (Date.now() - state.timestamp)) * activeSpeed)
+					: 0
 				)
+				const totalMs = (state.positionAsOfTimestamp + elapsedMs)
+				const clampedMs = (
+					((typeof state.duration === "number") && Number.isFinite(state.duration) && (state.duration > 0))
+					? Math.min(totalMs, state.duration)
+					: totalMs
+				)
+
+				return {
+					positionSeconds: Math.max(0, (clampedMs / 1000)),
+					speed: activeSpeed,
+					isPaused,
+					isBuffering
+				}
 			}
 
-			// Handle frame updating
+			// Handle frame updating (locked to requestAnimationFrame / vsync; pauses cleanly when idle/hidden)
 			let lastUpdatedAt = performance.now()
+			let isLoopRunning = false
+			let pauseSettleUntil = 0
+			let forceSnapOnNextTick = false
+			const MaxFrameDeltaSeconds = 0.1
+			const DriftCorrectionThresholdSeconds = 0.08
+			const SeekSnapThresholdSeconds = 0.35
+			const PauseSettleDurationMs = 1500
+
+			const StopLoop = () => {
+				isLoopRunning = false
+				PlayerMaid.Clean("Timestep")
+			}
+
 			const Update = () => {
-				// Make sure we have an update
-				if (lastUpdatedAt === undefined) {
-					lastUpdatedAt = performance.now()
-					return PlayerMaid.Give(Defer(Update), "Timestep")
+				isLoopRunning = false
+				if (document.hidden) {
+					return
 				}
 
-				// Determine our frame variables
 				const updatedAt = performance.now()
-				const deltaTime = ((updatedAt - lastUpdatedAt) / 1000)
-
-				// Determine if we can update our timestamp at all
-				if (Song !== undefined) {
-					// Store our state for determination later
-					let newTimestamp: (number | undefined), fireDeltaTime = deltaTime
-
-					// Determine if we have a synced timestamp or not
-					const syncedTimestamp = (
-						(syncedPosition === undefined) ? undefined
-						: (
-							(syncedPosition.Position / 1000)
-							+ (
-								(syncedPosition.StartedSyncAt === undefined) ? 0
-								: ((updatedAt - syncedPosition.StartedSyncAt) / 1000)
-							)
-						)
-					)
-					syncedPosition = undefined
-
-					// Determine how we update our newTimestamp
-					if (IsPlaying) {
-						if (
-							(syncedTimestamp === undefined)
-							|| (Math.abs(syncedTimestamp - Timestamp) < 0.075)
-						) {
-							newTimestamp = (Timestamp + deltaTime), fireDeltaTime = deltaTime
-						} else {
-							newTimestamp = syncedTimestamp
-						}
-					} else if (
-						(syncedTimestamp !== undefined)
-						&& (Math.abs(syncedTimestamp - Timestamp) > 0.05)
-					) {
-						newTimestamp = syncedTimestamp, fireDeltaTime = 0
-					}
-
-					// Determine if we should even fire
-					if (newTimestamp !== undefined) {
-						Timestamp = newTimestamp
-						TimeSteppedSignal.Fire(fireDeltaTime, ((fireDeltaTime === 0) || undefined))
-					}
-				}
-
-				// Update our monitor state
+				const rawDeltaTime = ((updatedAt - lastUpdatedAt) / 1000)
+				const deltaTime = Math.min(Math.max(rawDeltaTime, 0), MaxFrameDeltaSeconds)
 				lastUpdatedAt = updatedAt
 
-				// Schedule us for another update
-				PlayerMaid.Give(Defer(Update), "Timestep")
+				const live = GetLivePlaybackState()
+				const activelyPlaying = (
+					(live !== undefined)
+					? (!live.isPaused && !live.isBuffering)
+					: IsPlaying
+				)
+
+				if ((Song !== undefined) && (live !== undefined)) {
+					const syncedTimestamp = live.positionSeconds
+					let newTimestamp: (number | undefined)
+					let fireDeltaTime = deltaTime
+					let didSkip = false
+
+					if (forceSnapOnNextTick) {
+						forceSnapOnNextTick = false
+						newTimestamp = syncedTimestamp
+						fireDeltaTime = 0
+						didSkip = true
+						pendingSeekExpiresAt = 0
+					} else if (activelyPlaying) {
+						const predicted = (Timestamp + (deltaTime * live.speed))
+						const drift = Math.abs(syncedTimestamp - predicted)
+						if ((Timestamp < 0) || (drift >= SeekSnapThresholdSeconds) || (updatedAt <= pendingSeekExpiresAt)) {
+							newTimestamp = syncedTimestamp
+							fireDeltaTime = 0
+							didSkip = true
+							pendingSeekExpiresAt = 0
+						} else if (drift >= DriftCorrectionThresholdSeconds) {
+							newTimestamp = syncedTimestamp
+							fireDeltaTime = deltaTime
+						} else {
+							newTimestamp = predicted
+							fireDeltaTime = deltaTime
+						}
+					} else if (Math.abs(syncedTimestamp - Timestamp) > 0.05) {
+						newTimestamp = syncedTimestamp
+						fireDeltaTime = 0
+						didSkip = true
+						pendingSeekExpiresAt = 0
+					} else if (updatedAt < pauseSettleUntil) {
+						// Allow active springs to settle smoothly for a brief window after pausing
+						TimeSteppedSignal.Fire(deltaTime, undefined)
+					}
+
+					if (newTimestamp !== undefined) {
+						Timestamp = newTimestamp
+						TimeSteppedSignal.Fire(fireDeltaTime, (didSkip ? true : undefined))
+					}
+				}
+
+				// Keep running at display refresh while playing or settling after pause
+				if ((Song !== undefined) && (activelyPlaying || (updatedAt < pauseSettleUntil))) {
+					isLoopRunning = true
+					PlayerMaid.Give(OnPreRender(Update), "Timestep")
+				}
 			}
-			
-			// Finally, sync our position THEN update
-			RequestPositionSync().then(Update)
+
+			const EnsureLoopRunning = (snap?: boolean) => {
+				if (snap) {
+					forceSnapOnNextTick = true
+				}
+				if (document.hidden) {
+					return
+				}
+				if (!isLoopRunning) {
+					lastUpdatedAt = performance.now()
+					isLoopRunning = true
+					PlayerMaid.Give(OnPreRender(Update), "Timestep")
+				}
+			}
+
+			const OnPlayerStateEvent = () => {
+				const live = GetLivePlaybackState()
+				if (live === undefined) {
+					return
+				}
+				if (live.isPaused || live.isBuffering) {
+					pauseSettleUntil = (performance.now() + PauseSettleDurationMs)
+					// Sync immediately on pause or seek-while-paused
+					if (Math.abs(live.positionSeconds - Timestamp) > 0.05) {
+						EnsureLoopRunning(true)
+					} else {
+						EnsureLoopRunning(false)
+					}
+				} else {
+					EnsureLoopRunning(false)
+				}
+			}
+
+			const OnVisibilityChange = () => {
+				if (document.hidden) {
+					StopLoop()
+				} else {
+					EnsureLoopRunning(true)
+				}
+			}
+
+			SpotifyPlatform.PlayerAPI._events.addListener("update", OnPlayerStateEvent)
+			PlayerMaid.Give(() => SpotifyPlatform.PlayerAPI._events.removeListener("update", OnPlayerStateEvent))
+
+			document.addEventListener("visibilitychange", OnVisibilityChange)
+			PlayerMaid.Give(() => document.removeEventListener("visibilitychange", OnVisibilityChange))
+
+			PlayerMaid.GiveItems(
+				SongChangedSignal.Connect(() => EnsureLoopRunning(true)),
+				IsPlayingChangedSignal.Connect(() => {
+					if (!IsPlaying) {
+						pauseSettleUntil = (performance.now() + PauseSettleDurationMs)
+					}
+					EnsureLoopRunning(false)
+				})
+			)
+
+			// Start initial sync immediately
+			EnsureLoopRunning(true)
 		}
 	}
 )

@@ -1,781 +1,368 @@
-/**
-	Aromanize-js
-	@author Fajar Chandra
-	@since 2017.12.06
+// NPM
+import { romanize as koromanRomanize } from "npm:koroman@1.0.16"
 
-	UNICODE TABLE REFERENCES
-	Hangul Jamo            0x3131 - 0x
-	Hangul Choseong Jaeum  0x1100 - 0x1112
-	Hangul Jungseong Moeum 0x1161 -
-	Hangul Jongseong Jaeum 0x11A8
-	Hangul Eumjeol         0xAC00
-*/
+// Shared Types
+import type { SyllableMetadata } from "@Universal/Types/Lyrics.ts"
 
-// Romanization Constants
-const TransliterationRules = {
-	// Revised Romanization Transcription
-	"RevisedRomanizationTranscription": {
-		// Note: giyeok (0x1100) for middle moeum is different than giyeok (0x3131) for standalone jamo
-		cho: {
-			"ᄀ": "g",
-			"ᄁ": "kk",
-			"ᄂ": "n",
-			"ᄃ": "d",
-			"ᄄ": "tt",
-			"ᄅ": "r",
-			"ᄆ": "m",
-			"ᄇ": "b",
-			"ᄈ": "pp",
-			"ᄉ": "s",
-			"ᄊ": "ss",
-			"ᄋ": "",
-			"ᄌ": "j",
-			"ᄍ": "jj",
-			"ᄎ": "ch",
-			"ᄏ": "k",
-			"ᄐ": "t",
-			"ᄑ": "p",
-			"ᄒ": "h",
-		},
+// Exported Ruleset Type (preserved for backwards compatibility with existing callers)
+export type AromanizeRuleset = (
+	| "RevisedRomanizationTranscription"
+	| "RevisedRomanizationTransliteration"
+	| "Skats"
+	| "IndonesionTranscription"
+)
 
-		cho2: undefined,
+// Constants
+const ZeroWidthRegex = /[\u200B-\u200D\uFEFF\u2060]/g
+const ContiguousHangulRegex = /[\uAC00-\uD7A3]+/g
+const AnyHangulRegex = /[\uAC00-\uD7A3]/
 
-		// Note: ᅡ (0x1161) for middle moeum is different than ㅏ (0x314F) for standalone jamo
-		jung: {
-			"ᅡ": "a",
-			"ᅢ": "ae",
-			"ᅣ": "ya",
-			"ᅤ": "yae",
-			"ᅥ": "eo",
-			"ᅦ": "e",
-			"ᅧ": "yeo",
-			"ᅨ": "ye",
-			"ᅩ": "o",
-			"ᅪ": "wa",
-			"ᅫ": "wae",
-			"ᅬ": "oe",
-			"ᅭ": "yo",
-			"ᅮ": "u",
-			"ᅯ": "wo",
-			"ᅰ": "we",
-			"ᅱ": "wi",
-			"ᅲ": "yu",
-			"ᅳ": "eu",
-			"ᅴ": "eui",
-			"ᅵ": "i",
-		},
+// Extensible custom dictionary for Korean lyric edge cases (e.g. compound ㄴ-insertion / sait-siot / songwriter quirks)
+let KoreanCustomDictionary: Record<string, string> = {}
 
-		// Note: ᆨ (0x11A8) for last jaeum (batchim) is different than ᄀ (0x1100) for first jaeum
-		// also different than ㄱ (0x3131) for standalone jamo
-		jong: {
-			"ᆨ": "k",
-			"ᆨᄋ": "g",
-			"ᆨᄂ": "ngn",
-			"ᆨᄅ": "ngn",
-			"ᆨᄆ": "ngm",
-			"ᆨᄒ": "kh",
-			"ᆩ": "kk",
-			"ᆩᄋ": "kg",
-			"ᆩᄂ": "ngn",
-			"ᆩᄅ": "ngn",
-			"ᆩᄆ": "ngm",
-			"ᆩᄒ": "kh",
-			"ᆪ": "k",
-			"ᆪᄋ": "ks",
-			"ᆪᄂ": "ngn",
-			"ᆪᄅ": "ngn",
-			"ᆪᄆ": "ngm",
-			"ᆪᄒ": "kch",
-			"ᆫ": "n",
-			"ᆫᄅ": "ll",
-			"ᆬ": "n",
-			"ᆬᄋ": "nj",
-			"ᆬᄂ": "nn",
-			"ᆬᄅ": "nn",
-			"ᆬᄆ": "nm",
-			"ᆬㅎ": "nch",
-			"ᆭ": "n",
-			"ᆭᄋ": "nh",
-			"ᆭᄅ": "nn",
-			"ᆮ": "t",
-			"ᆮᄋ": "d",
-			"ᆮᄂ": "nn",
-			"ᆮᄅ": "nn",
-			"ᆮᄆ": "nm",
-			"ᆮᄒ": "th",
-			"ᆯ": "l",
-			"ᆯᄋ": "r",
-			"ᆯᄂ": "ll",
-			"ᆰ": "k",
-			"ᆰᄋ": "lg",
-			"ᆰᄂ": "ngn",
-			"ᆰᄅ": "ngn",
-			"ᆰᄆ": "ngm",
-			"ᆰᄒ": "lkh",
-			"ᆱ": "m",
-			"ᆱᄋ": "lm",
-			"ᆱᄂ": "mn",
-			"ᆱᄅ": "mn",
-			"ᆱᄆ": "mm",
-			"ᆱᄒ": "lmh",
-			"ᆲ": "p",
-			"ᆲᄋ": "lb",
-			"ᆲᄂ": "mn",
-			"ᆲᄅ": "mn",
-			"ᆲᄆ": "mm",
-			"ᆲᄒ": "lph",
-			"ᆳ": "t",
-			"ᆳᄋ": "ls",
-			"ᆳᄂ": "nn",
-			"ᆳᄅ": "nn",
-			"ᆳᄆ": "nm",
-			"ᆳᄒ": "lsh",
-			"ᆴ": "t",
-			"ᆴᄋ": "lt",
-			"ᆴᄂ": "nn",
-			"ᆴᄅ": "nn",
-			"ᆴᄆ": "nm",
-			"ᆴᄒ": "lth",
-			"ᆵ": "p",
-			"ᆵᄋ": "lp",
-			"ᆵᄂ": "mn",
-			"ᆵᄅ": "mn",
-			"ᆵᄆ": "mm",
-			"ᆵᄒ": "lph",
-			"ᆶ": "l",
-			"ᆶᄋ": "lh",
-			"ᆶᄂ": "ll",
-			"ᆶᄅ": "ll",
-			"ᆶᄆ": "lm",
-			"ᆶᄒ": "lh",
-			"ᆷ": "m",
-			"ᆷᄅ": "mn",
-			"ᆸ": "p",
-			"ᆸᄋ": "b",
-			"ᆸᄂ": "mn",
-			"ᆸᄅ": "mn",
-			"ᆸᄆ": "mm",
-			"ᆸᄒ": "ph",
-			"ᆹ": "p",
-			"ᆹᄋ": "ps",
-			"ᆹᄂ": "mn",
-			"ᆹᄅ": "mn",
-			"ᆹᄆ": "mm",
-			"ᆹᄒ": "psh",
-			"ᆺ": "t",
-			"ᆺᄋ": "s",
-			"ᆺᄂ": "nn",
-			"ᆺᄅ": "nn",
-			"ᆺᄆ": "nm",
-			"ᆺᄒ": "sh",
-			"ᆻ": "t",
-			"ᆻᄋ": "ss",
-			"ᆻᄂ": "tn",
-			"ᆻᄅ": "tn",
-			"ᆻᄆ": "nm",
-			"ᆻᄒ": "th",
-			"ᆼ": "ng",
-			"ᆽ": "t",
-			"ᆽᄋ": "j",
-			"ᆽᄂ": "nn",
-			"ᆽᄅ": "nn",
-			"ᆽᄆ": "nm",
-			"ᆽᄒ": "ch",
-			"ᆾ": "t",
-			"ᆾᄋ": "ch",
-			"ᆾᄂ": "nn",
-			"ᆾᄅ": "nn",
-			"ᆾᄆ": "nm",
-			"ᆾᄒ": "ch",
-			"ᆿ": "k",
-			"ᆿᄋ": "k",
-			"ᆿᄂ": "ngn",
-			"ᆿᄅ": "ngn",
-			"ᆿᄆ": "ngm",
-			"ᆿᄒ": "kh",
-			"ᇀ": "t",
-			"ᇀᄋ": "t",
-			"ᇀᄂ": "nn",
-			"ᇀᄅ": "nn",
-			"ᇀᄆ": "nm",
-			"ᇀᄒ": "th",
-			"ᇁ": "p",
-			"ᇁᄋ": "p",
-			"ᇁᄂ": "mn",
-			"ᇁᄅ": "mn",
-			"ᇁᄆ": "mm",
-			"ᇁᄒ": "ph",
-			"ᇂ": "t",
-			"ᇂᄋ": "h",
-			"ᇂᄂ": "nn",
-			"ᇂᄅ": "nn",
-			"ᇂᄆ": "mm",
-			"ᇂᄒ": "t",
-		},
-	},
+export const GetKoreanCustomDictionary = (): Record<string, string> => ({ ...KoreanCustomDictionary })
 
-	// Revised Romanization Transliteration
-	"RevisedRomanizationTransliteration": {
-		// Note: giyeok (0x1100) for middle moeum is different than giyeok (0x3131) for standalone jamo
-		cho: {
-			"ᄀ": "g",
-			"ᄁ": "kk",
-			"ᄂ": "n",
-			"ᄃ": "d",
-			"ᄄ": "tt",
-			"ᄅ": "l",
-			"ᄆ": "m",
-			"ᄇ": "b",
-			"ᄈ": "pp",
-			"ᄉ": "s",
-			"ᄊ": "ss",
-			"ᄋ": "",
-			"ᄌ": "j",
-			"ᄍ": "jj",
-			"ᄎ": "ch",
-			"ᄏ": "k",
-			"ᄐ": "t",
-			"ᄑ": "p",
-			"ᄒ": "h",
-		},
-
-		cho2: undefined,
-
-		// Note: ᅡ (0x1161) for middle moeum is different than ㅏ (0x314F) for standalone jamo
-		jung: {
-			"ᅡ": "a",
-			"ᅢ": "ae",
-			"ᅣ": "ya",
-			"ᅤ": "yae",
-			"ᅥ": "eo",
-			"ᅦ": "e",
-			"ᅧ": "yeo",
-			"ᅨ": "ye",
-			"ᅩ": "o",
-			"ᅪ": "oa",
-			"ᅫ": "oae",
-			"ᅬ": "oi",
-			"ᅭ": "yo",
-			"ᅮ": "u",
-			"ᅯ": "ueo",
-			"ᅰ": "ue",
-			"ᅱ": "ui",
-			"ᅲ": "yu",
-			"ᅳ": "eu",
-			"ᅴ": "eui",
-			"ᅵ": "i",
-		},
-
-		// Note: ᆨ (0x11A8) for last jaeum (batchim) is different than ᄀ (0x1100) for first jaeum
-		// also different than ㄱ (0x3131) for standalone jamo
-		jong: {
-			"ᆨ": "g",
-			"ᆨᄋ": "g-",
-			"ᆩ": "kk",
-			"ᆩᄋ": "kk-",
-			"ᆪ": "gs",
-			"ᆪᄋ": "gs-",
-			"ᆪᄉ": "gs-s",
-			"ᆫ": "n",
-			"ᆫᄋ": "n-",
-			"ᆬ": "nj",
-			"ᆬᄋ": "nj-",
-			"ᆬᄌ": "nj-j",
-			"ᆭ": "nh",
-			"ᆭᄋ": "nh-",
-			"ᆮ": "d",
-			"ᆮᄋ": "d-",
-			"ᆯ": "l",
-			"ᆯᄋ": "l-",
-			"ᆰ": "lg",
-			"ᆰᄋ": "lg-",
-			"ᆱ": "lm",
-			"ᆱᄋ": "lm-",
-			"ᆲ": "lb",
-			"ᆲᄋ": "lb-",
-			"ᆳ": "ls",
-			"ᆳᄋ": "ls-",
-			"ᆳᄉ": "ls-s",
-			"ᆴ": "lt",
-			"ᆴᄋ": "lt-",
-			"ᆵ": "lp",
-			"ᆵᄋ": "lp-",
-			"ᆶ": "lh",
-			"ᆶᄋ": "lh-",
-			"ᆷ": "m",
-			"ᆷᄋ": "m-",
-			"ᆸ": "b",
-			"ᆸᄋ": "b-",
-			"ᆹ": "bs",
-			"ᆹᄋ": "bs-",
-			"ᆹᄉ": "bs-s",
-			"ᆺ": "s",
-			"ᆺᄋ": "s-",
-			"ᆺᄊ": "s-ss",
-			"ᆻ": "ss",
-			"ᆻᄋ": "ss-",
-			"ᆻᄉ": "ss-s",
-			"ᆼ": "ng",
-			"ᆼᄋ": "ng-",
-			"ᆽ": "j",
-			"ᆽᄋ": "j-",
-			"ᆽᄌ": "j-j",
-			"ᆾ": "ch",
-			"ᆾᄋ": "ch-",
-			"ᆿ": "k",
-			"ᆿᄋ": "k-",
-			"ᇀ": "t",
-			"ᇀᄋ": "t-",
-			"ᇁ": "p",
-			"ᇁᄋ": "p-",
-			"ᇂ": "h",
-			"ᇂᄋ": "h-",
-		},
-	},
-
-	"Skats": {
-		hyphen: " ",
-
-		// Note: giyeok (0x1100) for middle moeum is different than giyeok (0x3131) for standalone jamo
-		cho: {
-			"ᄀ": "L",
-			"ᄁ": "LL",
-			"ᄂ": "F",
-			"ᄃ": "B",
-			"ᄄ": "BB",
-			"ᄅ": "V",
-			"ᄆ": "M",
-			"ᄇ": "W",
-			"ᄈ": "WW",
-			"ᄉ": "G",
-			"ᄊ": "GG",
-			"ᄋ": "K",
-			"ᄌ": "P",
-			"ᄍ": "PP",
-			"ᄎ": "C",
-			"ᄏ": "X",
-			"ᄐ": "Z",
-			"ᄑ": "O",
-			"ᄒ": "J",
-			" ": "  ",
-		},
-
-		cho2: undefined,
-
-		// Note: ᅡ (0x1161) for middle moeum is different than ㅏ (0x314F) for standalone jamo
-		jung: {
-			"ᅡ": "E",
-			"ᅢ": "EU",
-			"ᅣ": "I",
-			"ᅤ": "IU",
-			"ᅥ": "T",
-			"ᅦ": "TU",
-			"ᅧ": "S",
-			"ᅨ": "SU",
-			"ᅩ": "A",
-			"ᅪ": "AE",
-			"ᅫ": "AEU",
-			"ᅬ": "AU",
-			"ᅭ": "N",
-			"ᅮ": "H",
-			"ᅯ": "HT",
-			"ᅰ": "HTU",
-			"ᅱ": "HU",
-			"ᅲ": "R",
-			"ᅳ": "D",
-			"ᅴ": "DU",
-			"ᅵ": "U",
-		},
-
-		// Note: ᆨ (0x11A8) for last jaeum (batchim) is different than ᄀ (0x1100) for first jaeum
-		// also different than ㄱ (0x3131) for standalone jamo
-		jong: {
-			"ᆨ": "L",
-			"ᆩ": "LL",
-			"ᆪ": "LG",
-			"ᆫ": "F",
-			"ᆬ": "FP",
-			"ᆭ": "FJ",
-			"ᆮ": "B",
-			"ᆯ": "V",
-			"ᆰ": "VL",
-			"ᆱ": "VM",
-			"ᆲ": "VW",
-			"ᆳ": "VG",
-			"ᆴ": "VZ",
-			"ᆵ": "VO",
-			"ᆶ": "VJ",
-			"ᆷ": "M",
-			"ᆸ": "W",
-			"ᆹ": "WG",
-			"ᆺ": "G",
-			"ᆻ": "GG",
-			"ᆼ": "K",
-			"ᆽ": "P",
-			"ᆾ": "C",
-			"ᆿ": "X",
-			"ᇀ": "Z",
-			"ᇁ": "O",
-			"ᇂ": "J",
-		},
-	},
-
-	// Indonesian Transcription
-	"IndonesionTranscription": {
-		// Note: giyeok (0x1100) for middle moeum is different than giyeok (0x3131) for standalone jamo
-		cho: {
-			"ᄀ": "gh",
-			"ᄁ": "k",
-			"ᄂ": "n",
-			"ᄃ": "dh",
-			"ᄄ": "t",
-			"ᄅ": "r",
-			"ᄆ": "m",
-			"ᄇ": "bh",
-			"ᄈ": "p",
-			"ᄉ": "s",
-			"ᄊ": "s",
-			"ᄋ": "",
-			"ᄌ": "jh",
-			"ᄍ": "c",
-			"ᄎ": "ch",
-			"ᄏ": "kh",
-			"ᄐ": "th",
-			"ᄑ": "ph",
-			"ᄒ": "h",
-		},
-
-		// Note: giyeok (0x1100) for middle moeum is different than giyeok (0x3131) for standalone jamo
-		cho2: {
-			"ᄀ": "g",
-			"ᄁ": "k",
-			"ᄂ": "n",
-			"ᄃ": "d",
-			"ᄄ": "t",
-			"ᄅ": "r",
-			"ᄆ": "m",
-			"ᄇ": "b",
-			"ᄈ": "p",
-			"ᄉ": "s",
-			"ᄊ": "s",
-			"ᄋ": "",
-			"ᄌ": "j",
-			"ᄍ": "c",
-			"ᄎ": "ch",
-			"ᄏ": "kh",
-			"ᄐ": "th",
-			"ᄑ": "ph",
-			"ᄒ": "h",
-		},
-
-		// Note: ᅡ (0x1161) for middle moeum is different than ㅏ (0x314F) for standalone jamo
-		jung: {
-			"ᅡ": "a",
-			"ᅢ": "è",
-			"ᅣ": "ya",
-			"ᅤ": "yè",
-			"ᅥ": "ö",
-			"ᅦ": "é",
-			"ᅧ": "yö",
-			"ᅨ": "yé",
-			"ᅩ": "o",
-			"ᅪ": "wa",
-			"ᅫ": "wè",
-			"ᅬ": "wé",
-			"ᅭ": "yo",
-			"ᅮ": "u",
-			"ᅯ": "wo",
-			"ᅰ": "wé",
-			"ᅱ": "wi",
-			"ᅲ": "yu",
-			"ᅳ": "eu",
-			"ᅴ": "eui",
-			"ᅵ": "i",
-		},
-
-		// Note: ᆨ (0x11A8) for last jaeum (batchim) is different than ᄀ (0x1100) for first jaeum
-		// also different than ㄱ (0x3131) for standalone jamo
-		jong: {
-			"ᆨ": "k",
-			"ᆨᄋ": "g",
-			"ᆨᄂ": "ngn",
-			"ᆨᄅ": "ngn",
-			"ᆨᄆ": "ngm",
-			"ᆨᄒ": "kh",
-			"ᆩ": "k",
-			"ᆩᄋ": "kg",
-			"ᆩᄂ": "ngn",
-			"ᆩᄅ": "ngn",
-			"ᆩᄆ": "ngm",
-			"ᆩᄒ": "kh",
-			"ᆪ": "k",
-			"ᆪᄋ": "ks",
-			"ᆪᄂ": "ngn",
-			"ᆪᄅ": "ngn",
-			"ᆪᄆ": "ngm",
-			"ᆪᄒ": "kch",
-			"ᆫ": "n",
-			"ᆫᄅ": "ll",
-			"ᆬ": "n",
-			"ᆬᄋ": "nj",
-			"ᆬᄂ": "nn",
-			"ᆬᄅ": "nn",
-			"ᆬᄆ": "nm",
-			"ᆬㅎ": "nch",
-			"ᆭ": "n",
-			"ᆭᄋ": "nh",
-			"ᆭᄅ": "nn",
-			"ᆮ": "t",
-			"ᆮᄋ": "d",
-			"ᆮᄂ": "nn",
-			"ᆮᄅ": "nn",
-			"ᆮᄆ": "nm",
-			"ᆮᄒ": "th",
-			"ᆯ": "l",
-			"ᆯᄋ": "r",
-			"ᆯᄂ": "ll",
-			"ᆰ": "k",
-			"ᆰᄋ": "lg",
-			"ᆰᄂ": "ngn",
-			"ᆰᄅ": "ngn",
-			"ᆰᄆ": "ngm",
-			"ᆰᄒ": "lkh",
-			"ᆱ": "m",
-			"ᆱᄋ": "lm",
-			"ᆱᄂ": "mn",
-			"ᆱᄅ": "mn",
-			"ᆱᄆ": "mm",
-			"ᆱᄒ": "lmh",
-			"ᆲ": "p",
-			"ᆲᄋ": "lb",
-			"ᆲᄂ": "mn",
-			"ᆲᄅ": "mn",
-			"ᆲᄆ": "mm",
-			"ᆲᄒ": "lph",
-			"ᆳ": "t",
-			"ᆳᄋ": "ls",
-			"ᆳᄂ": "nn",
-			"ᆳᄅ": "nn",
-			"ᆳᄆ": "nm",
-			"ᆳᄒ": "lsh",
-			"ᆴ": "t",
-			"ᆴᄋ": "lt",
-			"ᆴᄂ": "nn",
-			"ᆴᄅ": "nn",
-			"ᆴᄆ": "nm",
-			"ᆴᄒ": "lth",
-			"ᆵ": "p",
-			"ᆵᄋ": "lp",
-			"ᆵᄂ": "mn",
-			"ᆵᄅ": "mn",
-			"ᆵᄆ": "mm",
-			"ᆵᄒ": "lph",
-			"ᆶ": "l",
-			"ᆶᄋ": "lh",
-			"ᆶᄂ": "ll",
-			"ᆶᄅ": "ll",
-			"ᆶᄆ": "lm",
-			"ᆶᄒ": "lh",
-			"ᆷ": "m",
-			"ᆷᄅ": "mn",
-			"ᆸ": "p",
-			"ᆸᄋ": "b",
-			"ᆸᄂ": "mn",
-			"ᆸᄅ": "mn",
-			"ᆸᄆ": "mm",
-			"ᆸᄒ": "ph",
-			"ᆹ": "p",
-			"ᆹᄋ": "ps",
-			"ᆹᄂ": "mn",
-			"ᆹᄅ": "mn",
-			"ᆹᄆ": "mm",
-			"ᆹᄒ": "psh",
-			"ᆺ": "t",
-			"ᆺᄋ": "sh",
-			"ᆺᄂ": "nn",
-			"ᆺᄅ": "nn",
-			"ᆺᄆ": "nm",
-			"ᆺᄒ": "sh",
-			"ᆻ": "t",
-			"ᆻᄋ": "s",
-			"ᆻᄂ": "nn",
-			"ᆻᄅ": "nn",
-			"ᆻᄆ": "nm",
-			"ᆻᄒ": "th",
-			"ᆼ": "ng",
-			"ᆽ": "t",
-			"ᆽᄋ": "j",
-			"ᆽᄂ": "nn",
-			"ᆽᄅ": "nn",
-			"ᆽᄆ": "nm",
-			"ᆽᄒ": "ch",
-			"ᆾ": "t",
-			"ᆾᄋ": "ch",
-			"ᆾᄂ": "nn",
-			"ᆾᄅ": "nn",
-			"ᆾᄆ": "nm",
-			"ᆾᄒ": "ch",
-			"ᆿ": "k",
-			"ᆿᄋ": "k",
-			"ᆿᄂ": "ngn",
-			"ᆿᄅ": "ngn",
-			"ᆿᄆ": "ngm",
-			"ᆿᄒ": "kh",
-			"ᇀ": "t",
-			"ᇀᄋ": "t",
-			"ᇀᄂ": "nn",
-			"ᇀᄅ": "nn",
-			"ᇀᄆ": "nm",
-			"ᇀᄒ": "th",
-			"ᇀ이": "ch",
-			"ᇁ": "p",
-			"ᇁᄋ": "p",
-			"ᇁᄂ": "mn",
-			"ᇁᄅ": "mn",
-			"ᇁᄆ": "mm",
-			"ᇁᄒ": "ph",
-			"ᇂ": "t",
-			"ᇂᄋ": "h",
-			"ᇂᄂ": "nn",
-			"ᇂᄅ": "nn",
-			"ᇂᄆ": "mm",
-			"ᇂᄒ": "t",
-		},
-	},
+export const SetKoreanCustomDictionary = (dict?: Record<string, string> | null): void => {
+	KoreanCustomDictionary = (dict ? { ...dict } : {})
 }
 
-// Recognition Constants
-const HasWhitespaceCheck = /\s/
+export const AddKoreanCustomDictionary = (entries: Record<string, string>): void => {
+	KoreanCustomDictionary = { ...KoreanCustomDictionary, ...entries }
+}
 
-// Helper Functions
-// Check if it's letter or numbers
-const IsChoseong = (character: string) => ((character.charCodeAt(0) >= 0x1100) && (character.charCodeAt(0) <= 0x1112))
+export const ClearKoreanCustomDictionary = (): void => {
+	KoreanCustomDictionary = {}
+}
 
-// Converts Hangul/Hiragana/Katakana to Romaja
-export default (
-	// Source String, Romanization Rule, Hyphenate Syllables with Specified Characters
-	text: string, ruleset: keyof typeof TransliterationRules,
+// Helper: Romanize a single contiguous Hangul run using koroman (standard Revised Romanization + pronunciation rules)
+const RomanizeHangulRun = (
+	hangulRun: string,
+	useHyphen: boolean = false,
+	usePronunciationRules: boolean = true
+): string => {
+	const hasCustomDict = (Object.keys(KoreanCustomDictionary).length > 0)
+	return koromanRomanize(hangulRun, {
+		useHyphen,
+		usePronunciationRules,
+		useCustomDictionary: false,
+		...(hasCustomDict ? { customDictionary: KoreanCustomDictionary } : {})
+	})
+}
+
+// Strip zero-width/invisible characters that can split Hangul syllables (e.g. "놓\u200B고" -> "놓고")
+const StripZeroWidthBetweenHangul = (text: string): string => {
+	return text.replace(ZeroWidthRegex, "")
+}
+
+/**
+ * Romanize Korean Hangul text using koroman (standard Revised Romanization with pronunciation rules).
+ * Only contiguous Hangul runs (/[\uAC00-\uD7A3]+/g) are converted; English words, casing, numbers,
+ * and punctuation remain completely untouched.
+ *
+ * Public default export signature preserved for backwards compatibility.
+ */
+const Aromanize = (
+	text: string,
+	ruleset: AromanizeRuleset = "RevisedRomanizationTranscription",
 	syllableHyphenation: string = ""
-) => {
-	// Grab our rules
-	const rules = (TransliterationRules[ruleset] as Record<string, (Record<string, string> | undefined)>)
-
-	// Now determine our romanized text
-	let composedRomanization = ""
-	let currentSegment: (string | undefined)
-	let processJaeum = true // Indicates jaeum to be processed
-	for (let index = 0; index <= text.length; index += 1) {
-		// If next is hangul syllable, separate it into jamo
-		// 0xAC00 is the first hangul syllable in unicode table
-		// 0x1100 is the first hangul jaeum in unicode table
-		// 0x1161 is the first hangul moeum in unicode table
-		// 0x11A8 is the first hangul batchim in unicode table
-		let nextIdx = (text.charCodeAt(index) - 0xAC00)
-		let nextSegment: string
-		if ((isNaN(nextIdx) === false) && (nextIdx >= 0) && (nextIdx <= 11171)) {
-			nextSegment = (
-				String.fromCharCode(Math.floor(nextIdx / 588) + 0x1100)
-				+ String.fromCharCode(Math.floor((nextIdx % 588) / 28) + 0x1161)
-				+ (((nextIdx % 28) == 0) ? "" : String.fromCharCode((nextIdx % 28) + 0x11A7)) // Index 0 is reserved for nothing
-			)
-		} else {
-			nextSegment = text.charAt(index)
-		}
-
-		// Except for first iteration (curr is null),
-		// Curr and next contains 2 or 3 jamo, or 1 non-hangul letter
-		if (currentSegment !== undefined) {
-			let piece = ""
-
-			// Choseong Jaeum
-			const currentFirstCharacter = currentSegment.charAt(0)
-			if (processJaeum) {
-				// If not the first syllable, try cho2 if defined
-				if (
-					(index > 0) && (HasWhitespaceCheck.test(text.charAt(index - 2)) === false)
-					&& ((rules.cho2 !== undefined) && (rules.cho2[currentFirstCharacter] !== undefined))
-				) {
-					piece += rules.cho2[currentFirstCharacter]
-				} else if (rules.cho![currentFirstCharacter] !== undefined) {
-					piece += rules.cho![currentFirstCharacter]
-				} else {
-					piece += currentFirstCharacter
-				}
-			} else {
-				processJaeum = true
-			}
-
-			// Jungseong Moeum
-			const currentSegmentLength = currentSegment.length
-			if (currentSegmentLength > 1) {
-				const currentSecondCharacter = currentSegment.charAt(1)
-				if (rules.jung![currentSecondCharacter] !== undefined) {
-					piece += rules.jung![currentSecondCharacter]
-				} else {
-					piece += currentSecondCharacter
-				}
-
-				// Add hyphen if no batchim
-				if (currentSegmentLength === 2) {
-					if (IsChoseong(nextSegment.charAt(0))) {
-						piece += " "
-					}
-				} else if (currentSegmentLength > 2) { // Jongseong Jaeum (Batchim)
-					// Changing sound with next jaeum + moeum
-					const currentThirdCharacter = currentSegment.charAt(2)
-					const nextFirstCharacter = nextSegment.charAt(0)
-					const nextSecondCharacter = nextSegment.charAt(1)
-					if (
-						rules.jong![currentThirdCharacter + nextFirstCharacter + nextSecondCharacter]
-						!== undefined
-					) {
-						piece += rules.jong![currentThirdCharacter + nextFirstCharacter + nextSecondCharacter]
-						processJaeum = false
-
-						// No need to add hyphen here as it's already defined
-					} else if (rules.jong![currentThirdCharacter + nextFirstCharacter] !== undefined) {
-						// Changing sound with next jaeum
-						piece += rules.jong![currentThirdCharacter + nextFirstCharacter]
-						processJaeum = false
-
-						// No need to add hyphen here as it's already defined
-					} else {
-						const jongReplacement = rules.jong![currentThirdCharacter]
-						piece += (
-							(jongReplacement === undefined) ? currentThirdCharacter
-							: jongReplacement // Unchanging sound
-						)
-
-						// Add hyphen
-						if (IsChoseong(nextFirstCharacter)) {
-							piece += " "
-						}
-					}
-				}
-			}
-
-			// Replace hyphen (if this is hangeul word)
-			if (currentSegment.length > 1) {
-				if ((syllableHyphenation === "") && (rules.hyphen !== undefined)) {
-					piece = piece.replace(" ", (rules.hyphen as any))
-				} else {
-					// Soft hyphen
-					piece = piece.replace(" ", syllableHyphenation)
-
-					// Hard hyphen
-					if (syllableHyphenation !== "") {
-						piece = piece.replace("-", syllableHyphenation);
-					}
-				}
-			}
-
-			// Finally, add our piece
-			composedRomanization += piece
-		}
-
-		currentSegment = nextSegment
+): string => {
+	if (!text || !AnyHangulRegex.test(text)) {
+		return text
 	}
 
-	// Finally, return our romanized text
-	return composedRomanization
+	const cleaned = StripZeroWidthBetweenHangul(text)
+	// Preserve optional hyphenation if a caller explicitly passes one; default is false (no hyphens)
+	const useHyphen = (syllableHyphenation.length > 0)
+	const usePronunciationRules = (ruleset !== "RevisedRomanizationTransliteration")
+
+	return cleaned.replace(ContiguousHangulRegex, (run) => {
+		const romanized = RomanizeHangulRun(run, useHyphen, usePronunciationRules)
+		if (useHyphen && (syllableHyphenation !== "-")) {
+			return romanized.replaceAll("-", syllableHyphenation)
+		}
+		return romanized
+	})
+}
+
+export default Aromanize
+
+// Helper: Distribute a romanized Hangul word back across overlapping syllable spans proportionally
+// by each span's isolated romanized length, preserving exact total characters (slices.join("") === fullRomaji)
+const DistributeKoreanRomajiAcrossSpans = (
+	hangulChunks: string[],
+	fullRomaji: string
+): string[] => {
+	const count = hangulChunks.length
+	if (count === 0) return []
+	if (count === 1) return [fullRomaji]
+	if (fullRomaji.length === 0) return Array.from({ length: count }, () => "")
+
+	const weights = hangulChunks.map((chunk) => {
+		const isolated = koromanRomanize(chunk, {
+			useHyphen: false,
+			usePronunciationRules: false,
+			useCustomDictionary: false
+		})
+		return Math.max(1, isolated.length)
+	})
+	const totalWeight = weights.reduce((sum, w) => sum + w, 0)
+
+	const slices: string[] = []
+	let cursor = 0
+	let cumulativeWeight = 0
+	for (let i = 0; i < count; i += 1) {
+		cumulativeWeight += weights[i]
+		const targetEnd = (
+			(i === (count - 1))
+			? fullRomaji.length
+			: Math.min(fullRomaji.length, Math.max(cursor, Math.round((cumulativeWeight / totalWeight) * fullRomaji.length)))
+		)
+		slices.push(fullRomaji.slice(cursor, targetEnd))
+		cursor = targetEnd
+	}
+	return slices
+}
+
+/**
+ * Full-line/full-word Korean syllable romanizer for karaoke timing arrays.
+ * Joins intra-word Hangul syllables across timing boundaries (preserving real word spaces and
+ * non-Hangul English/Japanese/punctuation tokens), runs koroman once per contiguous Hangul word,
+ * and maps the romanized text back onto the original timing spans with clean IsPartOfWord flags.
+ */
+export const RomanizeKoreanSyllables = (syllables: SyllableMetadata[]): boolean => {
+	if (syllables.length === 0) {
+		return false
+	}
+
+	// Read each syllable's effective text (preserving any prior Japanese RomanizedText on mixed lines)
+	const cleanedTexts = syllables.map((s) => StripZeroWidthBetweenHangul(s.RomanizedText ?? s.Text))
+	if (!cleanedTexts.some((t) => AnyHangulRegex.test(t))) {
+		return false
+	}
+
+	// Detect whether explicit whitespace-only tokens exist (e.g. ["정","신","을"," ","놓","고"," ","널"])
+	const hasExplicitSpaceTokens = cleanedTexts.some((t, idx) => (t.length > 0) && /^\s+$/.test(t) && (syllables[idx].Text.length > 0))
+
+	// Build a joined line string across all syllables while tracking each syllable's [start, end) span
+	// and real word boundaries.
+	type SpanInfo = {
+		index: number;
+		start: number;
+		end: number;
+		cleaned: string;
+		isZeroWidthOnly: boolean;
+		isWhitespaceOnly: boolean;
+		hadGapBefore: boolean;
+	}
+	const spans: SpanInfo[] = []
+	let fullLine = ""
+	let pendingSpaceGap = false
+
+	for (let i = 0; i < syllables.length; i += 1) {
+		const raw = cleanedTexts[i]
+		const isZeroWidthOnly = (raw.length === 0)
+		const isWhitespaceOnly = (!isZeroWidthOnly && /^\s+$/.test(raw))
+
+		if (isZeroWidthOnly) {
+			spans.push({
+				index: i,
+				start: fullLine.length,
+				end: fullLine.length,
+				cleaned: "",
+				isZeroWidthOnly: true,
+				isWhitespaceOnly: false,
+				hadGapBefore: false
+			})
+			continue
+		}
+
+		if (isWhitespaceOnly) {
+			pendingSpaceGap = true
+			spans.push({
+				index: i,
+				start: fullLine.length,
+				end: fullLine.length,
+				cleaned: "",
+				isZeroWidthOnly: false,
+				isWhitespaceOnly: true,
+				hadGapBefore: false
+			})
+			continue
+		}
+
+		// Determine if there is a real word boundary before this token
+		let hadGapBefore = false
+		if (spans.some((sp) => !sp.isZeroWidthOnly && !sp.isWhitespaceOnly)) {
+			const prevNonEmpty = [...spans].reverse().find((sp) => !sp.isZeroWidthOnly && !sp.isWhitespaceOnly)
+			const prevSyllable = (prevNonEmpty !== undefined) ? syllables[prevNonEmpty.index] : undefined
+			const prevHadTrailingSpace = (prevNonEmpty !== undefined) && /\s$/.test(cleanedTexts[prevNonEmpty.index])
+			const currHasLeadingSpace = /^\s/.test(raw)
+
+			const boundaryFromFlag = (
+				!hasExplicitSpaceTokens
+				&& (prevSyllable !== undefined)
+				&& (prevSyllable.IsPartOfWord === false)
+			)
+
+			if (pendingSpaceGap || prevHadTrailingSpace || currHasLeadingSpace || boundaryFromFlag) {
+				fullLine += " "
+				hadGapBefore = true
+			}
+		}
+		pendingSpaceGap = false
+
+		const trimmed = raw.trim()
+		const start = fullLine.length
+		fullLine += trimmed
+		const end = fullLine.length
+		spans.push({
+			index: i,
+			start,
+			end,
+			cleaned: trimmed,
+			isZeroWidthOnly: false,
+			isWhitespaceOnly: false,
+			hadGapBefore
+		})
+	}
+
+	// Prepare mutable output segments initialized from each span's cleaned text
+	// (each character position inside a span can be replaced when part of a Hangul run)
+	const outputChunks: string[] = spans.map((sp) => sp.cleaned)
+	const spanReplacements = new Map<number, Array<{ start: number; end: number; text: string }>>()
+	const touchedByKorean = new Set<number>()
+	const joinedIntoWordNext = new Set<number>()
+
+	// Find every contiguous Hangul run in fullLine and romanize it ONCE with full word context
+	ContiguousHangulRegex.lastIndex = 0
+	let match: (RegExpExecArray | null)
+	while ((match = ContiguousHangulRegex.exec(fullLine)) !== null) {
+		const runStart = match.index
+		const runEnd = (runStart + match[0].length)
+		const fullRomaji = RomanizeHangulRun(match[0], false, true)
+
+		// Collect all spans overlapping [runStart, runEnd)
+		const overlapping: Array<{
+			spanIdx: number;
+			localStart: number;
+			localEnd: number;
+			hangulSlice: string;
+		}> = []
+		for (let s = 0; s < spans.length; s += 1) {
+			const sp = spans[s]
+			if (sp.isZeroWidthOnly || sp.isWhitespaceOnly) continue
+			if ((sp.end > runStart) && (sp.start < runEnd)) {
+				const ovStart = Math.max(sp.start, runStart)
+				const ovEnd = Math.min(sp.end, runEnd)
+				overlapping.push({
+					spanIdx: s,
+					localStart: (ovStart - sp.start),
+					localEnd: (ovEnd - sp.start),
+					hangulSlice: sp.cleaned.slice(ovStart - sp.start, ovEnd - sp.start)
+				})
+			}
+		}
+
+		if (overlapping.length === 0) continue
+
+		const distributed = DistributeKoreanRomajiAcrossSpans(
+			overlapping.map((o) => o.hangulSlice),
+			fullRomaji
+		)
+
+		// Apply replacements (note: a single span could theoretically contain multiple Hangul runs,
+		// so we track per-span replacements in a list and rebuild after the loop)
+		for (let k = 0; k < overlapping.length; k += 1) {
+			const ov = overlapping[k]
+			touchedByKorean.add(ov.spanIdx)
+			if (k < (overlapping.length - 1)) {
+				joinedIntoWordNext.add(ov.spanIdx)
+			}
+		}
+
+		// Record replacements keyed by spanIdx
+		for (let k = 0; k < overlapping.length; k += 1) {
+			const ov = overlapping[k]
+			const list = spanReplacements.get(ov.spanIdx) ?? []
+			list.push({ start: ov.localStart, end: ov.localEnd, text: distributed[k] })
+			spanReplacements.set(ov.spanIdx, list)
+		}
+	}
+
+	return ApplyKoreanSpanOutputs(syllables, spans, outputChunks, spanReplacements, touchedByKorean, joinedIntoWordNext, hasExplicitSpaceTokens)
+}
+
+const ApplyKoreanSpanOutputs = (
+	syllables: SyllableMetadata[],
+	spans: Array<{ index: number; cleaned: string; isZeroWidthOnly: boolean; isWhitespaceOnly: boolean; hadGapBefore: boolean }>,
+	outputChunks: string[],
+	replacements: Map<number, Array<{ start: number; end: number; text: string }>>,
+	touchedByKorean: Set<number>,
+	joinedIntoWordNext: Set<number>,
+	hasExplicitSpaceTokens: boolean
+): boolean => {
+	if (touchedByKorean.size === 0) {
+		return false
+	}
+
+	for (let i = 0; i < spans.length; i += 1) {
+		const sp = spans[i]
+		const syllable = syllables[sp.index]
+
+		if (sp.isZeroWidthOnly || sp.isWhitespaceOnly) {
+			syllable.RomanizedText = ""
+			syllable.IsPartOfWord = true
+			continue
+		}
+
+		const reps = replacements.get(i)
+		if (reps !== undefined && reps.length > 0) {
+			// Apply replacements from left to right on sp.cleaned
+			reps.sort((a, b) => a.start - b.start)
+			let built = ""
+			let pos = 0
+			for (const rep of reps) {
+				if (rep.start > pos) {
+					built += sp.cleaned.slice(pos, rep.start)
+				}
+				built += rep.text
+				pos = rep.end
+			}
+			if (pos < sp.cleaned.length) {
+				built += sp.cleaned.slice(pos)
+			}
+			syllable.RomanizedText = built
+		} else if (syllable.RomanizedText === undefined) {
+			// Non-Hangul token on a Korean syllable line (e.g. English word) stays untouched
+			syllable.RomanizedText = outputChunks[i]
+		}
+
+		// Update IsPartOfWord cleanly so joined Hangul words have no intra-word spaces
+		// and word boundaries before spaces or next words get IsPartOfWord = false
+		if (joinedIntoWordNext.has(i)) {
+			syllable.IsPartOfWord = true
+		} else if (touchedByKorean.has(i)) {
+			// End of a Hangul word run: find next non-empty span
+			let nextNonEmptyIdx = -1
+			for (let j = i + 1; j < spans.length; j += 1) {
+				if (!spans[j].isZeroWidthOnly && !spans[j].isWhitespaceOnly) {
+					nextNonEmptyIdx = j
+					break
+				}
+			}
+			if (nextNonEmptyIdx === -1) {
+				syllable.IsPartOfWord = false
+			} else if (spans[nextNonEmptyIdx].hadGapBefore || hasExplicitSpaceTokens) {
+				syllable.IsPartOfWord = false
+			}
+		} else if (hasExplicitSpaceTokens) {
+			// For non-Hangul tokens when explicit whitespace tokens were provided, mark word boundary before whitespace
+			const nextSpan = spans[i + 1]
+			if (nextSpan !== undefined && nextSpan.isWhitespaceOnly) {
+				syllable.IsPartOfWord = false
+			}
+		}
+	}
+
+	return true
 }

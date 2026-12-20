@@ -6,11 +6,44 @@ import type { IpadicFeatures } from "npm:@types/kuromoji@^0.1.3"
 import * as KuromojiAnalyzer from "./KuromojiAnalyzer.ts"
 
 // Constants
+const ZeroWidthRegex = /[\u200B-\u200D\uFEFF\u2060]/g
 const JapaneseCharRegex = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/
 const PureKanaRegex = /^[\u3040-\u309f\u30a0-\u30ffー]+$/
 const SmallKanaRegex = /^[ャュョァィゥェォヮゃゅょぁぃぅぇぉゎ]$/
 const OpeningBracketRegex = /^[\u300c\u300e\u3010\u3008\u300a\u3014\uff08\uff3b\uff5b(\[{<\u201c\u2018]+$/
 const ClosingPunctRegex = /^[\u300d\u300f\u3011\u3009\u300b\u3015\uff09\uff3d\uff5d)\]}>.,!?;:\u3001\u3002\uff01\uff1f\uff0c\uff0e\uff1b\uff1a\u2026\u30fb\u201d\u2019]+$/
+const LeadingEllipsisRegex = /^(?:\u2026+|\.{3,})$/
+const NumeralBeforeCounterRegex = /[0-9\uff10-\uff19\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u5104\u5146\u3007\u96f6]$/
+const BlockedCounterFollowRegex = /^[\u79f0\u524d]/
+
+// Extensible custom reading override dictionary for lyric ateji / non-standard song readings (surface -> katakana)
+let CustomJapaneseReadingOverrides: Record<string, string> = {}
+
+export const GetJapaneseReadingOverrides = (): Record<string, string> => ({ ...CustomJapaneseReadingOverrides })
+
+export const SetJapaneseReadingOverrides = (overrides?: Record<string, string> | null): void => {
+	CustomJapaneseReadingOverrides = {}
+	if (overrides) {
+		for (const [surface, reading] of Object.entries(overrides)) {
+			if (surface.length > 0 && reading.length > 0) {
+				CustomJapaneseReadingOverrides[surface] = ToKatakana(reading)
+			}
+		}
+	}
+}
+
+export const AddJapaneseReadingOverride = (surface: string, reading: string): void => {
+	if (surface.length > 0 && reading.length > 0) {
+		CustomJapaneseReadingOverrides = {
+			...CustomJapaneseReadingOverrides,
+			[surface]: ToKatakana(reading)
+		}
+	}
+}
+
+export const ClearJapaneseReadingOverrides = (): void => {
+	CustomJapaneseReadingOverrides = {}
+}
 
 const SmallKanaFallbackVowel: Record<string, string> = {
 	"ャ": "a", "ュ": "u", "ョ": "o"
@@ -121,6 +154,7 @@ const NeedsSpaceBetween = (prevText: string, nextText: string, joinNext: boolean
 	if (prevTrimmed.length === 0 || nextTrimmed.length === 0) return false
 	if (joinNext) return false
 	if (OpeningBracketRegex.test(prevTrimmed)) return false
+	if (LeadingEllipsisRegex.test(prevTrimmed)) return false
 	if (ClosingPunctRegex.test(nextTrimmed)) return false
 	return true
 }
@@ -476,12 +510,152 @@ const FillEmptyKanjiRomajiBuckets = (romajis: string[]): string[] => {
 	return filled
 }
 
-const ShouldJoinNextToken = (nextToken: (IpadicFeatures | undefined)): boolean => {
+const ShouldJoinNextToken = (
+	nextToken: (IpadicFeatures | undefined),
+	prevToken?: (IpadicFeatures | undefined)
+): boolean => {
 	if (nextToken === undefined) return false
 	if (nextToken.pos === "助動詞") return true
 	if (nextToken.pos_detail_1 === "接尾") return true
+	if ((prevToken?.pos_detail_1 === "数") && (nextToken.pos_detail_1 === "数")) return true
 	if (/^[っッー]/.test(nextToken.surface_form)) return true
 	return false
+}
+
+// Built-in guarded jukujikun overrides confirmed to be mis-split by IPADIC (一|人 -> イチ|ニン, 二|人 -> ニ|ニン)
+const GuardedPersonCounterOverrides: Readonly<Record<string, string>> = {
+	"一人": "ヒトリ",
+	"二人": "フタリ"
+}
+
+// Common adverbial 〜に tokens that IPADIC emits as a single adverb token; split for cleaner sing-along spacing
+const AdverbNiSplits: Readonly<Record<string, [string, string]>> = {
+	"互いに": ["互い", "タガイ"],
+	"時に": ["時", "トキ"],
+	"共に": ["共", "トモ"],
+	"常に": ["常", "ツネ"],
+	"遂に": ["遂", "ツイ"]
+}
+
+const FindPrevNonWhitespaceToken = (tokens: IpadicFeatures[], beforeIndex: number): (IpadicFeatures | undefined) => {
+	for (let j = (beforeIndex - 1); j >= 0; j -= 1) {
+		if (tokens[j].surface_form.trim().length > 0) {
+			return tokens[j]
+		}
+	}
+	return undefined
+}
+
+const FindNextNonWhitespaceToken = (tokens: IpadicFeatures[], afterIndex: number): (IpadicFeatures | undefined) => {
+	for (let j = (afterIndex + 1); j < tokens.length; j += 1) {
+		if (tokens[j].surface_form.trim().length > 0) {
+			return tokens[j]
+		}
+	}
+	return undefined
+}
+
+// Merge mis-split jukujikun and custom ateji overrides on the full-line Kuromoji token stream
+const ApplyJapaneseReadingOverrides = (tokens: IpadicFeatures[]): IpadicFeatures[] => {
+	if (tokens.length === 0) return tokens
+
+	const hasCustom = (Object.keys(CustomJapaneseReadingOverrides).length > 0)
+	const merged: IpadicFeatures[] = []
+
+	for (let i = 0; i < tokens.length; i += 1) {
+		const token = tokens[i]
+
+		// 1. Custom lyric ateji overrides (longest match across 1..4 contiguous non-whitespace tokens)
+		if (hasCustom && (token.surface_form.trim().length > 0)) {
+			let matchedLen = 0
+			let matchedSurface = ""
+			let matchedReading = ""
+			let combined = ""
+			for (let span = 0; (span < 4) && ((i + span) < tokens.length); span += 1) {
+				const part = tokens[i + span]
+				if (part.surface_form.trim().length === 0) break
+				combined += part.surface_form
+				const overrideReading = CustomJapaneseReadingOverrides[combined]
+				if (overrideReading !== undefined) {
+					matchedLen = (span + 1)
+					matchedSurface = combined
+					matchedReading = overrideReading
+				}
+			}
+			if (matchedLen > 0) {
+				merged.push({
+					...token,
+					surface_form: matchedSurface,
+					reading: matchedReading,
+					pronunciation: matchedReading,
+					pos: "名詞",
+					pos_detail_1: "一般"
+				})
+				i += (matchedLen - 1)
+				continue
+			}
+		}
+
+		// 2. Built-in guarded 一人/二人 merge (only when IPADIC split 一|人 or 二|人 directly)
+		const next = tokens[i + 1]
+		if (next !== undefined) {
+			const pairSurface = `${token.surface_form}${next.surface_form}`
+			const guardedReading = GuardedPersonCounterOverrides[pairSurface]
+			if (guardedReading !== undefined) {
+				const prevNonSpace = FindPrevNonWhitespaceToken(tokens, i)
+				const nextNonSpace = FindNextNonWhitespaceToken(tokens, i + 1)
+				const blockedBefore = (
+					(prevNonSpace !== undefined)
+					&& (tokens[i - 1]?.surface_form.trim().length !== 0)
+					&& NumeralBeforeCounterRegex.test(prevNonSpace.surface_form)
+				)
+				const blockedAfter = (
+					(nextNonSpace !== undefined)
+					&& (tokens[i + 2]?.surface_form.trim().length !== 0)
+					&& BlockedCounterFollowRegex.test(nextNonSpace.surface_form)
+				)
+				if (!blockedBefore && !blockedAfter) {
+					merged.push({
+						...token,
+						surface_form: pairSurface,
+						reading: guardedReading,
+						pronunciation: guardedReading,
+						pos: "名詞",
+						pos_detail_1: "一般"
+					})
+					i += 1
+					continue
+				}
+			}
+		}
+
+		// 3. Split common 〜に adverb tokens (e.g. 互いに -> 互い + に => "tagai ni", 時に -> 時 + に => "toki ni")
+		const adverbSplit = AdverbNiSplits[token.surface_form]
+		if ((adverbSplit !== undefined) && (token.pos === "副詞")) {
+			const [stemSurface, stemReading] = adverbSplit
+			merged.push(
+				{
+					...token,
+					surface_form: stemSurface,
+					reading: stemReading,
+					pronunciation: stemReading
+				},
+				{
+					...token,
+					surface_form: "に",
+					reading: "ニ",
+					pronunciation: "ニ",
+					pos: "助詞",
+					pos_detail_1: "格助詞"
+				}
+			)
+			continue
+		}
+
+		merged.push(token)
+	}
+
+	return merged
 }
 
 export const RomanizeJapaneseSyllables = async (
@@ -493,37 +667,96 @@ export const RomanizeJapaneseSyllables = async (
 			return false
 		}
 
-		// Build full line text & record each syllable's [start, end) character span
+		// Build full line text (stripping zero-width chars) & record each syllable's [start, end) character span
 		let fullText = ""
-		const spans: Array<{ start: number; end: number; hadExplicitGap: boolean }> = []
+		type SyllableSpan = {
+			start: number;
+			end: number;
+			cleaned: string;
+			isZeroWidthOnly: boolean;
+			isWhitespaceOnly: boolean;
+			hadExplicitGap: boolean;
+		}
+		const spans: SyllableSpan[] = []
+		let lastNonEmptyIdx = -1
+		let pendingWhitespaceGap = false
+
 		for (let i = 0; i < syllables.length; i += 1) {
 			const current = syllables[i]
-			const prev = syllables[i - 1]
-			let hadExplicitGap = false
+			const cleaned = current.Text.replace(ZeroWidthRegex, "")
+			const isZeroWidthOnly = (cleaned.length === 0)
+			const isWhitespaceOnly = (!isZeroWidthOnly && /^\s+$/.test(cleaned))
 
-			if (prev !== undefined && (prev.IsPartOfWord === false)) {
-				const prevLast = prev.Text.charAt(prev.Text.length - 1)
-				const currFirst = current.Text.charAt(0)
-				if (
-					!OpeningBracketRegex.test(prevLast)
-					&& !ClosingPunctRegex.test(currFirst)
-					&& (!JapaneseCharRegex.test(prevLast) || !JapaneseCharRegex.test(currFirst))
-				) {
-					fullText += " "
-					hadExplicitGap = true
-				}
+			if (isZeroWidthOnly) {
+				spans.push({
+					start: fullText.length,
+					end: fullText.length,
+					cleaned: "",
+					isZeroWidthOnly: true,
+					isWhitespaceOnly: false,
+					hadExplicitGap: false
+				})
+				continue
 			}
 
+			if (isWhitespaceOnly) {
+				if ((fullText.length > 0) && !fullText.endsWith(" ")) {
+					fullText += " "
+				}
+				pendingWhitespaceGap = true
+				spans.push({
+					start: fullText.length,
+					end: fullText.length,
+					cleaned: "",
+					isZeroWidthOnly: false,
+					isWhitespaceOnly: true,
+					hadExplicitGap: true
+				})
+				continue
+			}
+
+			let hadExplicitGap = pendingWhitespaceGap
+			if (!pendingWhitespaceGap && (lastNonEmptyIdx >= 0)) {
+				const prevSyllable = syllables[lastNonEmptyIdx]
+				const prevCleaned = spans[lastNonEmptyIdx].cleaned
+				if (prevSyllable.IsPartOfWord === false) {
+					const prevLast = prevCleaned.charAt(prevCleaned.length - 1)
+					const currFirst = cleaned.charAt(0)
+					if (
+						!OpeningBracketRegex.test(prevLast)
+						&& !LeadingEllipsisRegex.test(prevCleaned)
+						&& !ClosingPunctRegex.test(currFirst)
+						&& (!JapaneseCharRegex.test(prevLast) || !JapaneseCharRegex.test(currFirst))
+					) {
+						fullText += " "
+						hadExplicitGap = true
+					}
+				}
+			}
+			pendingWhitespaceGap = false
+
 			const start = fullText.length
-			fullText += current.Text
+			fullText += cleaned
 			const end = fullText.length
-			spans.push({ start, end, hadExplicitGap })
+			spans.push({
+				start,
+				end,
+				cleaned,
+				isZeroWidthOnly: false,
+				isWhitespaceOnly: false,
+				hadExplicitGap
+			})
+			lastNonEmptyIdx = i
+		}
+
+		if (fullText.trim().length === 0) {
+			return false
 		}
 
 		let tokens: IpadicFeatures[]
 		try {
 			await KuromojiAnalyzer.init()
-			tokens = await KuromojiAnalyzer.parse(fullText)
+			tokens = ApplyJapaneseReadingOverrides(await KuromojiAnalyzer.parse(fullText))
 		} catch (error) {
 			console.warn("[BeautifulLyrics] Failed to tokenize Japanese line:", error)
 			onTransientFailure?.()
@@ -552,6 +785,7 @@ export const RomanizeJapaneseSyllables = async (
 			const syllableIndices: number[] = []
 			for (let i = 0; i < spans.length; i += 1) {
 				const span = spans[i]
+				if (span.isZeroWidthOnly || span.isWhitespaceOnly) continue
 				if ((span.end > start) && (span.start < end)) {
 					syllableIndices.push(i)
 				}
@@ -563,7 +797,7 @@ export const RomanizeJapaneseSyllables = async (
 
 			const katakana = GetEffectiveKatakana(token)
 			if (katakana !== undefined) {
-				const tokenSyllables = syllableIndices.map(idx => syllables[idx])
+				const tokenSyllables = syllableIndices.map(idx => ({ ...syllables[idx], Text: spans[idx].cleaned }))
 				const moraBuckets = AlignTokenMoraeToSyllables(tokenSyllables, katakana)
 				mappedTokens.push({ token, syllableIndices, moraBuckets, isRaw: false })
 			} else {
@@ -574,7 +808,7 @@ export const RomanizeJapaneseSyllables = async (
 						const span = spans[idx]
 						const overlapStart = Math.max(span.start, start) - span.start
 						const overlapEnd = Math.min(span.end, end) - span.start
-						const overlapText = syllables[idx].Text.slice(overlapStart, overlapEnd)
+						const overlapText = span.cleaned.slice(overlapStart, overlapEnd)
 						return overlapText.length > 0 ? [overlapText] : []
 					}),
 					isRaw: true
@@ -601,8 +835,13 @@ export const RomanizeJapaneseSyllables = async (
 		const flatMoraEntries: FlatMoraEntry[] = []
 		for (let tIdx = 0; tIdx < mappedTokens.length; tIdx += 1) {
 			const { token, syllableIndices, moraBuckets, isRaw } = mappedTokens[tIdx]
-			const nextToken = mappedTokens[tIdx + 1]?.token
-			const joinNext = ShouldJoinNextToken(nextToken)
+			const nextMapped = mappedTokens[tIdx + 1]
+			const nextToken = nextMapped?.token
+			const nextStartsAfterGap = (
+				(nextMapped !== undefined)
+				&& (spans[nextMapped.syllableIndices[0]]?.hadExplicitGap === true)
+			)
+			const joinNext = (!nextStartsAfterGap && ShouldJoinNextToken(nextToken, token))
 
 			for (let i = 0; i < syllableIndices.length; i += 1) {
 				const isTokenEnd = (i === (syllableIndices.length - 1))
@@ -728,24 +967,26 @@ export const RomanizeJapaneseSyllables = async (
 				}
 			}
 
-			// Group syllables belonging to the same Japanese word (so `bokura`, `kokomade`, `kowakunakatta` join cleanly)
-			const syllableTrimmed = syllable.Text.trim()
+			// Group syllables belonging to the same Japanese word (so `bokura`, `futari`, `kokomade` join cleanly)
+			const syllableTrimmed = spans[entry.syllableIndex].cleaned.trim()
 			const nextSyllable = (nextEntry !== undefined) ? syllables[nextEntry.syllableIndex] : undefined
+			const nextCleanedTrimmed = (nextEntry !== undefined) ? spans[nextEntry.syllableIndex].cleaned.trim() : ""
 			const isBeforeClosingPunct = (
 				(nextSyllable !== undefined)
-				&& ClosingPunctRegex.test(nextSyllable.Text.trim())
+				&& ClosingPunctRegex.test(nextCleanedTrimmed)
 			)
 			const isOpeningBracket = OpeningBracketRegex.test(syllableTrimmed)
-			if (JapaneseCharRegex.test(syllable.Text) || isOpeningBracket || (ClosingPunctRegex.test(syllableTrimmed) && isBeforeClosingPunct)) {
+			const isLeadingEllipsis = LeadingEllipsisRegex.test(syllableTrimmed)
+			if (JapaneseCharRegex.test(syllableTrimmed) || isOpeningBracket || isLeadingEllipsis || (ClosingPunctRegex.test(syllableTrimmed) && isBeforeClosingPunct)) {
 				// If the next syllable inside a conjunction token is trailing particle は (e.g. 本当 + は), keep a word gap
 				const isBeforeTrailingWaParticle = (
 					!entry.isTokenEnd
 					&& (nextEntry?.isTokenEnd === true)
-					&& (nextSyllable?.Text === "は")
+					&& (nextCleanedTrimmed === "は")
 					&& (nextEntry.morae.length === 1)
 					&& (nextEntry.morae[0] === "ワ")
 				)
-				if ((!entry.isTokenEnd && !isBeforeTrailingWaParticle) || entry.joinNextToken || isBeforeClosingPunct || isOpeningBracket) {
+				if ((!entry.isTokenEnd && !isBeforeTrailingWaParticle) || entry.joinNextToken || isBeforeClosingPunct || isOpeningBracket || isLeadingEllipsis) {
 					syllable.IsPartOfWord = true
 				} else {
 					syllable.IsPartOfWord = false
@@ -753,11 +994,18 @@ export const RomanizeJapaneseSyllables = async (
 			}
 		}
 
+		for (let i = 0; i < spans.length; i += 1) {
+			if (spans[i].isZeroWidthOnly || spans[i].isWhitespaceOnly) {
+				syllables[i].RomanizedText = ""
+				syllables[i].IsPartOfWord = true
+			}
+		}
+
 		for (const idx of touchedSyllables) {
 			const acc = accumulated.get(idx)
 			if (acc !== undefined) {
 				syllables[idx].RomanizedText = acc.text
-			} else if (JapaneseCharRegex.test(syllables[idx].Text)) {
+			} else if (JapaneseCharRegex.test(spans[idx].cleaned)) {
 				// Ensure kanji/kana syllable does not stay unset when token had no usable chars left
 				syllables[idx].RomanizedText = ""
 			}
@@ -775,6 +1023,11 @@ export const RomanizeJapaneseLineText = async (
 	onTransientFailure?: () => void
 ): Promise<(string | undefined)> => {
 	try {
+		const cleanedText = text.replace(ZeroWidthRegex, "")
+		if (cleanedText.trim().length === 0) {
+			return undefined
+		}
+
 		try {
 			await KuromojiAnalyzer.init()
 		} catch (error) {
@@ -785,7 +1038,7 @@ export const RomanizeJapaneseLineText = async (
 
 		let tokens: IpadicFeatures[]
 		try {
-			tokens = await KuromojiAnalyzer.parse(text)
+			tokens = ApplyJapaneseReadingOverrides(await KuromojiAnalyzer.parse(cleanedText))
 		} catch (error) {
 			console.warn("[BeautifulLyrics] Failed to tokenize Japanese line text:", error)
 			onTransientFailure?.()
@@ -798,10 +1051,13 @@ export const RomanizeJapaneseLineText = async (
 
 		const parts: string[] = []
 		let prevSurface = ""
+		let prevToken: (IpadicFeatures | undefined) = undefined
+		let hadWhitespaceBefore = false
 		let prevRomaji = ""
 		for (let i = 0; i < tokens.length; i += 1) {
 			const token = tokens[i]
 			if (token.surface_form.trim().length === 0) {
+				hadWhitespaceBefore = true
 				continue
 			}
 
@@ -832,11 +1088,14 @@ export const RomanizeJapaneseLineText = async (
 			if (piece.trim().length === 0) {
 				continue
 			}
-			if (parts.length > 0 && NeedsSpaceBetween(prevSurface, token.surface_form, ShouldJoinNextToken(token))) {
+			const joinWithPrev = (!hadWhitespaceBefore && ShouldJoinNextToken(token, prevToken))
+			if (parts.length > 0 && NeedsSpaceBetween(prevSurface, token.surface_form, joinWithPrev)) {
 				parts.push(" ")
 			}
 			parts.push(piece)
 			prevSurface = token.surface_form
+			prevToken = token
+			hadWhitespaceBefore = false
 			if (katakana !== undefined && piece.length > 0) {
 				prevRomaji = piece
 			}

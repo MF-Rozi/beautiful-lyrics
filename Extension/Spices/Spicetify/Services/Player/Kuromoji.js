@@ -8144,6 +8144,7 @@
 			 */
 			BrowserDictionaryLoader.prototype.loadArrayBuffer = function (url, callback) {
 				const timeoutMs = 15000;
+				const cacheName = "BeautifulLyrics/KuromojiDict:1";
 				const controller = new AbortController();
 				let settled = false;
 				const done = (error, buffer) => {
@@ -8160,13 +8161,37 @@
 					done(timeoutError, null);
 				}, timeoutMs);
 
-				fetch(url, { signal: controller.signal })
-					.then(response => {
-						if (!response.ok) {
-							throw new Error(response.statusText || `HTTP ${response.status}`);
-						}
-						return response.arrayBuffer();
-					})
+				const openCacheSafe = () => {
+					if (typeof caches === "undefined") {
+						return Promise.resolve(null);
+					}
+					return caches.open(cacheName).catch(() => null);
+				};
+
+				const loadResponse = openCacheSafe().then(cache => {
+					const fetchAndCache = () =>
+						fetch(url, { signal: controller.signal }).then(response => {
+							if (!response.ok) {
+								throw new Error(response.statusText || `HTTP ${response.status}`);
+							}
+							if (cache !== null) {
+								try {
+									cache.put(url, response.clone()).catch(() => {});
+								} catch (_) {}
+							}
+							return response;
+						});
+
+					if (cache === null) {
+						return fetchAndCache();
+					}
+					return cache.match(url)
+						.then(cached => cached || fetchAndCache())
+						.catch(() => fetchAndCache());
+				});
+
+				loadResponse
+					.then(response => response.arrayBuffer())
 					.then(arrayBuffer => {
 						const gz = new zlib.Zlib.Gunzip(new Uint8Array(arrayBuffer));
 						const typedArray = gz.decompress();

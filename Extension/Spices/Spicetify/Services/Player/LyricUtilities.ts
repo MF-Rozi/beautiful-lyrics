@@ -8,8 +8,11 @@ export type { ProviderLyrics }
 // Language Modules
 import { franc } from "npm:franc@^6.2.0"
 import pinyin from "@Pinyin/Source/main.ts"
-import Aromanize from "./Aromanize.ts"
+import Aromanize, { RomanizeKoreanSyllables } from "./Aromanize.ts"
 import { RomanizeJapaneseLineText, RomanizeJapaneseSyllables } from "./JapaneseRomanizer.ts"
+
+// Cache Version (bump whenever romanization logic or dictionary overrides change)
+export const ROMANIZER_VERSION = 6
 
 // Lyrics Types
 type NaturalAlignment = ("Right" | "Left")
@@ -94,7 +97,7 @@ const GenerateJapaneseRomanization = <L extends TextMetadata>(
 				if (result !== undefined) {
 					lyricMetadata.RomanizedText = (
 						KoreanTextTest.test(result)
-						? Aromanize(result, "RevisedRomanizationTransliteration")
+						? Aromanize(result, "RevisedRomanizationTranscription")
 						: result
 					)
 					return "Japanese" as const
@@ -108,7 +111,7 @@ const GenerateJapaneseRomanization = <L extends TextMetadata>(
 const GenerateKoreanRomanization = <L extends TextMetadata>(
 	lyricMetadata: L
 ): Promise<RomanizedLanguage | void> => {
-	lyricMetadata.RomanizedText = Aromanize(lyricMetadata.Text, "RevisedRomanizationTransliteration")
+	lyricMetadata.RomanizedText = Aromanize(lyricMetadata.Text, "RevisedRomanizationTranscription")
 	return Promise.resolve("Korean")
 }
 
@@ -262,16 +265,10 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 			const hasHangul = KoreanTextTest.test(lineText)
 			const hasHanzi = ChineseTextText.test(lineText)
 
-			// Pure Korean line (no kana): never pass Hangul through Kuromoji
+			// Pure Korean line (no kana): romanize full joined Hangul words once, then re-align to timing spans
 			if (hasHangul && !hasKana) {
-				for (const syllable of syllables) {
-					if (KoreanTextTest.test(syllable.Text)) {
-						romanizationPromises.push(
-							GenerateKoreanRomanization(syllable).then(lang => {
-								if (lang !== undefined) usedLanguages.add(lang)
-							})
-						)
-					}
+				if (RomanizeKoreanSyllables(syllables)) {
+					usedLanguages.add("Korean")
 				}
 				return
 			}
@@ -296,12 +293,7 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 						if (romanized) {
 							usedLanguages.add("Japanese")
 							if (hasHangul) {
-								for (const syllable of syllables) {
-									const target = (syllable.RomanizedText ?? syllable.Text)
-									if (KoreanTextTest.test(target)) {
-										syllable.RomanizedText = Aromanize(target, "RevisedRomanizationTransliteration")
-									}
-								}
+								RomanizeKoreanSyllables(syllables)
 							}
 						}
 					})

@@ -1,14 +1,15 @@
 // Standard imports
 import { join, fromFileUrl } from "jsr:@std/path@0.223.0"
+import { ensureDir } from "jsr:@std/fs@0.223.0"
 
 // TUI Imports
-import { tty, colors } from "jsr:@codemonument/cliffy@1.0.0-rc.3/ansi"
+import { colors } from "jsr:@codemonument/cliffy@1.0.0-rc.3/ansi"
 
 // Spicetify Imports
 import { ToggleExtension, Apply } from "../Spicetify/Terminal.ts"
 
 // Build Imports
-import { SpicetifyEntryPoint, SpicetifyEntryPointPath, BuildName, BuildReleaseLocation, BuildVersion } from "../Build/BuildDetails.ts"
+import { SpicetifyEntryPoint, GetSpicetifyEntryPointPath, BuildName, BuildReleaseLocation, BuildVersion } from "../Build/BuildDetails.ts"
 import Bundle from "../Build/Bundle.ts"
 
 // Return our function which is really just used to handle custom port definition
@@ -22,8 +23,39 @@ export default async function(forceToVersion?: true) {
 		throw new Error("Releasing to GitHub is not supported yet.")
 	}
 
-	// Reset our screen
-	tty.cursorSave.cursorHide.cursorTo(0, 0).eraseScreen()
+	// Self-contained single-file release (no external auto-update server required)
+	if (BuildReleaseLocation.Type === "SelfContained") {
+		console.log("")
+		console.log(colors.bgGreen.rgb24("  Bundling Self-Contained Release...  ", 0x161616))
+
+		const bundleCode = await Bundle({ Type: "Offline" })
+		if ((typeof bundleCode !== "string") || (bundleCode.length === 0)) {
+			throw new Error("Offline bundle produced empty output.")
+		}
+
+		const releaseDirectory = join("./Builds", "Release")
+		const outputFileName = `${BuildName}.mjs`
+		const outputPath = join(releaseDirectory, outputFileName)
+		const tempPath = join(releaseDirectory, `.${outputFileName}.tmp.${crypto.randomUUID()}`)
+		await ensureDir(releaseDirectory)
+
+		try {
+			await Deno.writeTextFile(tempPath, bundleCode)
+			await Deno.rename(tempPath, outputPath)
+		} catch (error) {
+			await Deno.remove(tempPath).catch(() => {})
+			throw error
+		}
+
+		for await (const entry of Deno.readDir(releaseDirectory)) {
+			if (entry.name !== outputFileName) {
+				await Deno.remove(join(releaseDirectory, entry.name), { recursive: true })
+			}
+		}
+
+		DisplayDoneStatus()
+		return
+	}
 
 	// Display our bundling message
 	console.log("")
@@ -91,7 +123,7 @@ export const TestReleaseAutoUpdater = async () => {
 	console.log(colors.bgMagenta.rgb24("  Applying Test File...  ", 0x161616))
 
 	// Now create our new file with the placeholder port updated to the actual port 
-	await Deno.writeTextFile(SpicetifyEntryPointPath, autoUpdateFile)
+	await Deno.writeTextFile(await GetSpicetifyEntryPointPath(), autoUpdateFile)
 
 	// Apply the extension
 	await ToggleExtension(SpicetifyEntryPoint, true)

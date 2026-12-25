@@ -5,22 +5,23 @@ import type TrackMetadata from "../../Types/App/TrackMetadata.ts"
 // Web-Modules
 import { Signal, type Event } from "@Universal/Modules/Signal.ts"
 import { Maid } from "@Universal/Modules/Maid.ts"
-import { Defer, Timeout } from "@Universal/Modules/Scheduler.ts"
+import { Defer, OnPreRender, Timeout } from "@Universal/Modules/Scheduler.ts"
 
 // Spicetify Services
 import {
 	GlobalMaid,
 	OnSpotifyReady,
-	SpotifyPlayer, SpotifyPlatform, SpotifyURI, SpotifyRequestBuilder,
-	GetSpotifyAccessToken
+	SpotifyPlayer, SpotifyPlatform, SpotifyURI, SpotifyRequestBuilder
 } from "../Session.ts"
 import { GetExpireStore } from '../Cache.ts'
 
 // Our Modules
 import {
+	ROMANIZER_VERSION,
 	TransformProviderLyrics,
 	type ProviderLyrics, type TransformedLyrics, type RomanizedLanguage
 } from "./LyricUtilities.ts"
+import { FetchLyricsForTrack, type TrackQueryMetadata } from "./LyricsProviders.ts"
 
 // Re-export some useful types
 export type { RomanizedLanguage, TransformedLyrics }
@@ -150,7 +151,11 @@ export const SetIsPlaying = (isPlaying: boolean): (false | void) => (
 	(isPlaying !== IsPlaying)
 	&& (isPlaying ? SpotifyPlayer.play() : SpotifyPlayer.pause())
 )
-export const SeekTo = (timestamp: number): void => SpotifyPlayer.seek(timestamp * 1000)
+let pendingSeekExpiresAt: number = 0
+export const SeekTo = (timestamp: number): void => {
+	pendingSeekExpiresAt = (performance.now() + 750)
+	SpotifyPlayer.seek(timestamp * 1000)
+}
 export const GetTimestampString = (): string => {
 	if (Song?.Type === "DJ") {
 		throw new Error("Cannot get Timestamp of a DJ track")
@@ -221,12 +226,13 @@ const LoadSongDetails = () => {
 
 	// If we're a local song, as of now, there will be no details stored
 	if (songAtUpdate.Type === "Local") {
+		const localItem = SpotifyPlayer.data?.item
 		SongDetails = {
 			IsLocal: true,
 
-			Name: SpotifyPlayer.data.item.name,
-			Album: SpotifyPlayer.data.item.album.name,
-			Artists: SpotifyPlayer.data.item.artists?.map(artist => artist.name)
+			Name: localItem?.name ?? "",
+			Album: localItem?.album?.name ?? "",
+			Artists: localItem?.artists?.map(artist => artist.name)
 		}, HaveSongDetailsLoaded = true
 		SongDetailsLoadedSignal.Fire()
 
@@ -293,7 +299,7 @@ const LoadSongDetails = () => {
 				SongDetails = {
 					IsLocal: false,
 
-					ISRC: trackInformation.external_id.find(entry => entry.type === "isrc")!.id,
+					ISRC: trackInformation.external_id?.find(entry => entry.type === "isrc")?.id ?? "",
 					Name: transformedName,
 					Artists: trackInformation.artist.map(
 						artist => (
@@ -324,12 +330,24 @@ const LoadSongDetails = () => {
 				SongDetailsLoadedSignal.Fire()
 			}
 		)
+		.catch(
+			error => {
+				console.warn("[BeautifulLyrics] Failed to load detailed track info:", error)
+				if (Song !== songAtUpdate) {
+					return
+				}
+
+				SongDetails = undefined
+				HaveSongDetailsLoaded = true
+				SongDetailsLoadedSignal.Fire()
+			}
+		)
 	}
 }
 
 // Handle our Lyrics
 const ProviderLyricsStore = GetExpireStore<ProviderLyrics | false>(
-	"Player_ProviderLyrics", 3,
+	"Player_ProviderLyrics", 4,
 	{
 		Duration: 1,
 		Unit: "Months"
@@ -337,7 +355,7 @@ const ProviderLyricsStore = GetExpireStore<ProviderLyrics | false>(
 	true
 )
 const TransformedLyricsStore = GetExpireStore<TransformedLyrics | false>(
-	"Player_TransformedLyrics", 3,
+	"Player_TransformedLyrics", ROMANIZER_VERSION,
 	{
 		Duration: 1,
 		Unit: "Months"
@@ -347,110 +365,97 @@ const TransformedLyricsStore = GetExpireStore<TransformedLyrics | false>(
 
 export let SongLyrics: (TransformedLyrics | undefined) = undefined
 export let HaveSongLyricsLoaded: boolean = false
-const LoadSongLyrics = () => {
+let activeLyricsAbortController: (AbortController | undefined) = undefined
+const LoadSongLyrics = (trackQuery?: TrackQueryMetadata) => {
+	// Cancel any in-flight lyrics fetch from the previous track immediately
+	activeLyricsAbortController?.abort()
+	activeLyricsAbortController = undefined
+
 	// Remove our prior lyric state
 	HaveSongLyricsLoaded = false, SongLyrics = undefined
 
 	// Check if we can even possibly have lyrics
 	const songAtUpdate = Song
-	if ((songAtUpdate === undefined) || (songAtUpdate.Type !== "Streamed")) {
+	if ((songAtUpdate === undefined) || (songAtUpdate.Type !== "Streamed") || (trackQuery === undefined)) {
 		HaveSongLyricsLoaded = true
 		SongLyricsLoadedSignal.Fire()
 		return
 	}
+
+	const abortController = new AbortController()
+	activeLyricsAbortController = abortController
 
 	// Now go through the process of loading our lyrics
 	{
 		// First determine if we have our lyrics stored already
 		ProviderLyricsStore.GetItem(songAtUpdate.Id)
 		.then(
-			providerLyrics => {
-				if (providerLyrics === undefined) { // Otherwise, get our lyrics
-					return (
-						(
-							GetSpotifyAccessToken()
-							.then(
-								accessToken => fetch(
-									`https://beautiful-lyrics.socalifornian.live/lyrics/${encodeURIComponent(songAtUpdate.Id)}`,
-									// `http://localhost:8787/lyrics/${encodeURIComponent(songAtUpdate.Id)}`,
-									{
-										method: "GET",
-										headers: {
-											Authorization: `Bearer ${accessToken}`
-										}
-									}
-								)
-							)
-							.then(
-								(response) => {
-									if (response.ok === false) {
-										throw `Failed to load Lyrics for Track (${
-											songAtUpdate.Id
-										}), Error: ${response.status} ${response.statusText}`
-									}
-				
-									return response.text()
-								}
-							)
-							.then(
-								text => {
-									if (text.length === 0) {
-										return undefined
-									} else {
-										return JSON.parse(text)
-									}
-								}
-							)
-						)
-						.then(
-							(providerLyrics) => {
-								const lyrics = (providerLyrics ?? false)
-								ProviderLyricsStore.SetItem(songAtUpdate.Id, lyrics)
-								return lyrics
-							}
-						)
-					)
+			async (providerLyrics): Promise<{ lyrics: (ProviderLyrics | false); cacheableMiss: boolean } | undefined> => {
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return undefined
+				}
+				if (providerLyrics === undefined) {
+					const result = await FetchLyricsForTrack(trackQuery, abortController.signal)
+					if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+						return undefined
+					}
+					if (result.lyrics !== undefined) {
+						await ProviderLyricsStore.SetItem(songAtUpdate.Id, result.lyrics)
+						return { lyrics: result.lyrics, cacheableMiss: false }
+					}
+					if (result.cacheableMiss) {
+						await ProviderLyricsStore.SetItem(songAtUpdate.Id, false)
+					}
+					return { lyrics: false, cacheableMiss: result.cacheableMiss }
 				} else {
-					return providerLyrics
+					return { lyrics: providerLyrics, cacheableMiss: (providerLyrics === false) }
 				}
 			}
 		)
 		.then(
-			(storedProviderLyrics): Promise<[(ProviderLyrics | false), (TransformedLyrics | false | undefined)]> => {
-				return (
-					TransformedLyricsStore.GetItem(songAtUpdate.Id)
-					.then(storedTransformedLyrics => [storedProviderLyrics, storedTransformedLyrics])
-				)
-			}
-		)
-		.then(
-			([storedProviderLyrics, storedTransformedLyrics]): Promise<TransformedLyrics | undefined> => {
+			async (providerResult): Promise<TransformedLyrics | undefined> => {
+				if ((providerResult === undefined) || abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return undefined
+				}
+
+				const storedTransformedLyrics = await TransformedLyricsStore.GetItem(songAtUpdate.Id)
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return undefined
+				}
+
 				// If we do not have anything stored for our transformed-lyrics then we need to generate it
 				if (storedTransformedLyrics === undefined) {
-					return (
-						(
-							(storedProviderLyrics === false) ? Promise.resolve<false>(false)
-							: TransformProviderLyrics(storedProviderLyrics)
-						)
-						.then(
-							transformedLyrics => {
-								// Save our information
-								TransformedLyricsStore.SetItem(songAtUpdate.Id, transformedLyrics)
+					if (providerResult.lyrics === false) {
+						// Only cache a negative miss when the provider miss was definitively cacheable
+						if (providerResult.cacheableMiss) {
+							TransformedLyricsStore.SetItem(songAtUpdate.Id, false)
+						}
+						return undefined
+					}
 
-								// Now return our information
-								return (transformedLyrics || undefined)
-							}
-						)
+					const transformedLyrics = await TransformProviderLyrics(providerResult.lyrics)
+					if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+						return undefined
+					}
+
+					// Avoid poisoning TransformedLyricsStore when Kuromoji failed transiently
+					const romanizationFailed = (
+						(transformedLyrics as { RomanizationFailed?: boolean }).RomanizationFailed === true
 					)
+					if (!romanizationFailed) {
+						TransformedLyricsStore.SetItem(songAtUpdate.Id, transformedLyrics)
+					}
+
+					return transformedLyrics
 				} else {
-					return Promise.resolve(storedTransformedLyrics || undefined)
+					return (storedTransformedLyrics || undefined)
 				}
 			}
 		)
 		.then(
 			transformedLyrics => {
-				// Make sure we still have the same song active
-				if (Song !== songAtUpdate) {
+				// Make sure we still have the same song active and weren't aborted
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
 					return
 				}
 
@@ -459,6 +464,22 @@ const LoadSongLyrics = () => {
 				SongLyricsLoadedSignal.Fire()
 			}
 		)
+		.catch(
+			error => {
+				console.warn("[BeautifulLyrics] Failed to load song lyrics:", error)
+				if (abortController.signal.aborted || (Song !== songAtUpdate)) {
+					return
+				}
+
+				SongLyrics = undefined, HaveSongLyricsLoaded = true
+				SongLyricsLoadedSignal.Fire()
+			}
+		)
+		.finally(() => {
+			if (activeLyricsAbortController === abortController) {
+				activeLyricsAbortController = undefined
+			}
+		})
 	}
 }
 
@@ -548,58 +569,82 @@ OnSpotifyReady.then(
 
 				// Make sure that this is a Song and not any other type of track
 				const track = SpotifyPlayer.data.item
-				const isASong = (track.type === "track")
-				const isDJ = ((track.type === "unknown") && (track.provider.startsWith("narration")))
-				if ((track === undefined) || ((isASong === false) && (isDJ === false))) {
+				if ((track === undefined) || (track === null)) {
 					Song = undefined
 				} else {
-					// Set our Timestamp to 0 immediately
-					Timestamp = 0
-
-					// Create our song-information
-					const metadata = track.metadata as unknown as TrackMetadata
-					const uri = SpotifyURI.from(track.uri)
-					Song = Object.freeze(
-						isDJ ? {
-							Type: "DJ",
-
-							Uri: track.uri,
-							Action: track.name,
-							CoverArt: {
-								Large: metadata.image_xlarge_url,
-								Big: metadata.image_large_url,
-								Default: metadata.image_url,
-								Small: metadata.image_small_url
-							}
-						}
-						: (metadata.is_local === "true") ? {
-							Type: "Local",
-
-							Uri: track.uri,
-							Duration: (SpotifyPlayer.data.duration / 1000),
-							CoverArt: SpotifyPlayer.data.item.images?.[0]?.url
-						}
-						: {
-							Type: "Streamed",
-
-							Uri: track.uri,
-							Id: uri!.id!,
-							InternalId: SpotifyURI.idToHex(uri!.id!),
-							Duration: (SpotifyPlayer.data.duration / 1000),
-							CoverArt: {
-								Large: metadata.image_xlarge_url,
-								Big: metadata.image_large_url,
-								Default: metadata.image_url,
-								Small: metadata.image_small_url
-							}
-						}
+					const isASong = (track.type === "track")
+					const isDJ = (
+						(track.type === "unknown")
+						&& (typeof track.provider === "string")
+						&& track.provider.startsWith("narration")
 					)
+					if ((isASong === false) && (isDJ === false)) {
+						Song = undefined
+					} else {
+						// Set our Timestamp to 0 immediately
+						Timestamp = 0
+
+						// Create our song-information
+						const metadata = (track.metadata ?? {}) as unknown as Partial<TrackMetadata>
+						const uri = (typeof track.uri === "string") ? SpotifyURI.from(track.uri) : undefined
+						const isLocal = ((metadata.is_local === "true") || (track.isLocal === true))
+						if (isDJ) {
+							Song = Object.freeze({
+								Type: "DJ",
+
+								Uri: track.uri ?? "",
+								Action: track.name ?? "",
+								CoverArt: {
+									Large: metadata.image_xlarge_url ?? "",
+									Big: metadata.image_large_url ?? "",
+									Default: metadata.image_url ?? "",
+									Small: metadata.image_small_url ?? ""
+								}
+							})
+						} else if (isLocal) {
+							Song = Object.freeze({
+								Type: "Local",
+
+								Uri: track.uri ?? "",
+								Duration: ((SpotifyPlayer.data.duration ?? 0) / 1000),
+								CoverArt: track.images?.[0]?.url
+							})
+						} else if ((typeof uri?.id === "string") && (uri.id.length > 0)) {
+							Song = Object.freeze({
+								Type: "Streamed",
+
+								Uri: track.uri,
+								Id: uri.id,
+								InternalId: SpotifyURI.idToHex(uri.id),
+								Duration: ((SpotifyPlayer.data.duration ?? 0) / 1000),
+								CoverArt: {
+									Large: metadata.image_xlarge_url ?? "",
+									Big: metadata.image_large_url ?? "",
+									Default: metadata.image_url ?? "",
+									Small: metadata.image_small_url ?? ""
+								}
+							})
+						} else {
+							Song = undefined
+						}
+					}
 				}
 
 				// Load our song details AND lyrics
 				HasIsLikedLoaded = false
 				LoadSongDetails()
-				LoadSongLyrics()
+				LoadSongLyrics(
+					((Song?.Type === "Streamed") && (track !== undefined) && (track !== null))
+					? {
+						trackId: Song.Id,
+						title: track.name ?? "",
+						artists: track.artists?.map(artist => artist.name) ?? [],
+						album: track.album?.name,
+						durationSeconds: Song.Duration,
+						coverArtUrl: Song.CoverArt.Big
+					}
+					: undefined
+				)
 
 				// Fire our events
 				SongChangedSignal.Fire()
@@ -612,14 +657,14 @@ OnSpotifyReady.then(
 					(SongContext === undefined)
 					|| (SongContext.Uri !== SpotifyPlayer.data.context.uri)
 				) {
-					const contextMetadata = SpotifyPlayer.data.context.metadata as unknown as {
-						context_description: string;
-						image_url: string;
+					const contextMetadata = (SpotifyPlayer.data.context.metadata ?? {}) as unknown as {
+						context_description?: string;
+						image_url?: string;
 					}
 					const baseSongContext = {
 						Uri: SpotifyPlayer.data.context.uri,
 						CoverArt: ((contextMetadata.image_url === "") ? undefined : contextMetadata.image_url),
-						Description: contextMetadata.context_description
+						Description: contextMetadata.context_description ?? ""
 					}
 
 					if (baseSongContext.Uri === "spotify:internal:local-files") {
@@ -628,17 +673,19 @@ OnSpotifyReady.then(
 							...baseSongContext
 						}
 					} else {
-						const uri = SpotifyURI.from(SpotifyPlayer.data.context.uri)
-						if (uri?.type?.startsWith("playlist")) {
+						const uri = (typeof SpotifyPlayer.data.context.uri === "string")
+							? SpotifyURI.from(SpotifyPlayer.data.context.uri)
+							: undefined
+						if (uri?.type?.startsWith("playlist") && (typeof uri.id === "string") && (uri.id.length > 0)) {
 							SongContext = {
 								Type: "Playlist",
-								Id: uri.id!,
+								Id: uri.id,
 								...baseSongContext
 							}
-						} else if (uri?.type === "album") {
+						} else if ((uri?.type === "album") && (typeof uri.id === "string") && (uri.id.length > 0)) {
 							SongContext = {
 								Type: "Album",
-								Id: uri.id!,
+								Id: uri.id,
 								...baseSongContext
 							}
 						} else {
@@ -688,19 +735,20 @@ OnSpotifyReady.then(
 		// Handle playing updates
 		{
 			const Update = () => {
-				// If we have no data, then wait until we do
-				if ((SpotifyPlayer.data === undefined) || (SpotifyPlayer.data === null)) {
+				const state = SpotifyPlatform.PlayerAPI?._state
+				const rawPaused = (
+					(typeof state?.isPaused === "boolean")
+					? state.isPaused
+					: SpotifyPlayer.data?.isPaused
+				)
+				if (typeof rawPaused !== "boolean") {
 					return PlayerMaid.Give(Defer(Update), "PlayingUpdate")
 				}
 
-				// Now fire our event
-				const isPaused = SpotifyPlayer.data.isPaused
-				if (IsPlaying === isPaused) {
-					// Trigger an update and reflect our new state
-					IsPlaying = !isPaused
+				if (IsPlaying === rawPaused) {
+					IsPlaying = !rawPaused
 					IsPlayingChangedSignal.Fire()
 
-					// If we pause then stop our automatic-sync since we are guaranteed to be synced on play
 					if (IsPlaying === false) {
 						PlayerMaid.Clean("AutomaticSync")
 					}
@@ -708,139 +756,200 @@ OnSpotifyReady.then(
 			}
 			Update()
 			SpotifyPlayer.addEventListener("onplaypause", Update)
-			PlayerMaid.Give(() => SpotifyPlayer.removeEventListener("onplaypause", Update))
+			SpotifyPlatform.PlayerAPI._events.addListener("update", Update)
+			PlayerMaid.Give(() => {
+				SpotifyPlayer.removeEventListener("onplaypause", Update)
+				SpotifyPlatform.PlayerAPI._events.removeListener("update", Update)
+			})
 		}
 
 		// Handle timestamp updates
 		{
-			// Handle position syncing
-			type SyncedPostiion = ({ StartedSyncAt?: number; Position: number; })
-			let syncedPosition: (SyncedPostiion | undefined)
+			const GetLivePlaybackState = (): ({
+				positionSeconds: number;
+				speed: number;
+				isPaused: boolean;
+				isBuffering: boolean;
+			} | undefined) => {
+				const state = SpotifyPlatform.PlayerAPI?._state
+				if (
+					(state === undefined)
+					|| (state === null)
+					|| (typeof state.positionAsOfTimestamp !== "number")
+					|| !Number.isFinite(state.positionAsOfTimestamp)
+				) {
+					return undefined
+				}
 
-			const syncTimings = [0.05, 0.1, 0.15, 0.75]
-			let canSyncNonLocalTimestamp = (IsPlaying ? syncTimings.length : 0)
-			SongChangedSignal.Connect(() => canSyncNonLocalTimestamp = syncTimings.length)
-			IsPlayingChangedSignal.Connect(() => canSyncNonLocalTimestamp = (IsPlaying ? syncTimings.length : 0))
-
-			const RequestPositionSync = () => {
-				const startedAt = performance.now()
-				const isLocallyPlaying = SpotifyPlatform.PlaybackAPI._isLocal
-				return (
-					/*
-						IsLocal determines whether or not we are playing on the current device
-						OR if we are playing on a different device (device switching).
-
-						For local playback, we can use the Clients C++ Transport to get the current position.
-						Otherwise, we have to request for a timestamp resync to get the current position.
-					*/
-					isLocallyPlaying
-					? (
-						(SpotifyPlatform.PlayerAPI._contextPlayer.getPositionState({}) as Promise<{position: bigint}>)
-						.then(({ position }) => ({ StartedSyncAt: startedAt, Position: Number(position) }))
-					)
-					: (
-						(
-							(canSyncNonLocalTimestamp > 0) ? SpotifyPlatform.PlayerAPI._contextPlayer.resume({})
-							: Promise.resolve()
-						)
-						.then(
-							() => {
-								canSyncNonLocalTimestamp = Math.max(0, (canSyncNonLocalTimestamp - 1))
-								return (
-									IsPlaying ? {
-										StartedSyncAt: startedAt,
-										Position: (
-											SpotifyPlatform.PlayerAPI._state.positionAsOfTimestamp
-											+ (Date.now() - SpotifyPlatform.PlayerAPI._state.timestamp)
-										)
-									}
-									: { Position: SpotifyPlatform.PlayerAPI._state.positionAsOfTimestamp }
-								)
-							}
-						)
-					)
+				const isPaused = (state.isPaused === true)
+				const isBuffering = (state.isBuffering === true)
+				const rawSpeed = (
+					((typeof state.speed === "number") && Number.isFinite(state.speed) && (state.speed > 0))
+					? state.speed
+					: 1
 				)
-				.then((position: SyncedPostiion) => syncedPosition = position )
-				.then(
-					() => PlayerMaid.Give(
-						Timeout(
-							(
-								isLocallyPlaying ? (1 / 30)
-								: (
-									(canSyncNonLocalTimestamp === 0) ? (1 / 30)
-									: syncTimings[syncTimings.length - canSyncNonLocalTimestamp]
-								)
-							), RequestPositionSync
-						),
-						"TimestampPositionSync"
-					)
+				const activeSpeed = (isPaused || isBuffering) ? 0 : rawSpeed
+				const elapsedMs = (
+					(activeSpeed > 0) && (typeof state.timestamp === "number") && Number.isFinite(state.timestamp)
+					? (Math.max(0, (Date.now() - state.timestamp)) * activeSpeed)
+					: 0
 				)
+				const totalMs = (state.positionAsOfTimestamp + elapsedMs)
+				const clampedMs = (
+					((typeof state.duration === "number") && Number.isFinite(state.duration) && (state.duration > 0))
+					? Math.min(totalMs, state.duration)
+					: totalMs
+				)
+
+				return {
+					positionSeconds: Math.max(0, (clampedMs / 1000)),
+					speed: activeSpeed,
+					isPaused,
+					isBuffering
+				}
 			}
 
-			// Handle frame updating
+			// Handle frame updating (locked to requestAnimationFrame / vsync; pauses cleanly when idle/hidden)
 			let lastUpdatedAt = performance.now()
+			let isLoopRunning = false
+			let pauseSettleUntil = 0
+			let forceSnapOnNextTick = false
+			const MaxFrameDeltaSeconds = 0.1
+			const DriftCorrectionThresholdSeconds = 0.08
+			const SeekSnapThresholdSeconds = 0.35
+			const PauseSettleDurationMs = 1500
+
+			const StopLoop = () => {
+				isLoopRunning = false
+				PlayerMaid.Clean("Timestep")
+			}
+
 			const Update = () => {
-				// Make sure we have an update
-				if (lastUpdatedAt === undefined) {
-					lastUpdatedAt = performance.now()
-					return PlayerMaid.Give(Defer(Update), "Timestep")
+				isLoopRunning = false
+				if (document.hidden) {
+					return
 				}
 
-				// Determine our frame variables
 				const updatedAt = performance.now()
-				const deltaTime = ((updatedAt - lastUpdatedAt) / 1000)
-
-				// Determine if we can update our timestamp at all
-				if (Song !== undefined) {
-					// Store our state for determination later
-					let newTimestamp: (number | undefined), fireDeltaTime = deltaTime
-
-					// Determine if we have a synced timestamp or not
-					const syncedTimestamp = (
-						(syncedPosition === undefined) ? undefined
-						: (
-							(syncedPosition.Position / 1000)
-							+ (
-								(syncedPosition.StartedSyncAt === undefined) ? 0
-								: ((updatedAt - syncedPosition.StartedSyncAt) / 1000)
-							)
-						)
-					)
-					syncedPosition = undefined
-
-					// Determine how we update our newTimestamp
-					if (IsPlaying) {
-						if (
-							(syncedTimestamp === undefined)
-							|| (Math.abs(syncedTimestamp - Timestamp) < 0.075)
-						) {
-							newTimestamp = (Timestamp + deltaTime), fireDeltaTime = deltaTime
-						} else {
-							newTimestamp = syncedTimestamp
-						}
-					} else if (
-						(syncedTimestamp !== undefined)
-						&& (Math.abs(syncedTimestamp - Timestamp) > 0.05)
-					) {
-						newTimestamp = syncedTimestamp, fireDeltaTime = 0
-					}
-
-					// Determine if we should even fire
-					if (newTimestamp !== undefined) {
-						Timestamp = newTimestamp
-						TimeSteppedSignal.Fire(fireDeltaTime, ((fireDeltaTime === 0) || undefined))
-					}
-				}
-
-				// Update our monitor state
+				const rawDeltaTime = ((updatedAt - lastUpdatedAt) / 1000)
+				const deltaTime = Math.min(Math.max(rawDeltaTime, 0), MaxFrameDeltaSeconds)
 				lastUpdatedAt = updatedAt
 
-				// Schedule us for another update
-				PlayerMaid.Give(Defer(Update), "Timestep")
+				const live = GetLivePlaybackState()
+				const activelyPlaying = (
+					(live !== undefined)
+					? (!live.isPaused && !live.isBuffering)
+					: IsPlaying
+				)
+
+				if ((Song !== undefined) && (live !== undefined)) {
+					const syncedTimestamp = live.positionSeconds
+					let newTimestamp: (number | undefined)
+					let fireDeltaTime = deltaTime
+					let didSkip = false
+
+					if (forceSnapOnNextTick) {
+						forceSnapOnNextTick = false
+						newTimestamp = syncedTimestamp
+						fireDeltaTime = 0
+						didSkip = true
+						pendingSeekExpiresAt = 0
+					} else if (activelyPlaying) {
+						const predicted = (Timestamp + (deltaTime * live.speed))
+						const drift = Math.abs(syncedTimestamp - predicted)
+						if ((Timestamp < 0) || (drift >= SeekSnapThresholdSeconds) || (updatedAt <= pendingSeekExpiresAt)) {
+							newTimestamp = syncedTimestamp
+							fireDeltaTime = 0
+							didSkip = true
+							pendingSeekExpiresAt = 0
+						} else if (drift >= DriftCorrectionThresholdSeconds) {
+							newTimestamp = syncedTimestamp
+							fireDeltaTime = deltaTime
+						} else {
+							newTimestamp = predicted
+							fireDeltaTime = deltaTime
+						}
+					} else if (Math.abs(syncedTimestamp - Timestamp) > 0.05) {
+						newTimestamp = syncedTimestamp
+						fireDeltaTime = 0
+						didSkip = true
+						pendingSeekExpiresAt = 0
+					} else if (updatedAt < pauseSettleUntil) {
+						// Allow active springs to settle smoothly for a brief window after pausing
+						TimeSteppedSignal.Fire(deltaTime, undefined)
+					}
+
+					if (newTimestamp !== undefined) {
+						Timestamp = newTimestamp
+						TimeSteppedSignal.Fire(fireDeltaTime, (didSkip ? true : undefined))
+					}
+				}
+
+				// Keep running at display refresh while playing or settling after pause
+				if ((Song !== undefined) && (activelyPlaying || (updatedAt < pauseSettleUntil))) {
+					isLoopRunning = true
+					PlayerMaid.Give(OnPreRender(Update), "Timestep")
+				}
 			}
-			
-			// Finally, sync our position THEN update
-			RequestPositionSync().then(Update)
+
+			const EnsureLoopRunning = (snap?: boolean) => {
+				if (snap) {
+					forceSnapOnNextTick = true
+				}
+				if (document.hidden) {
+					return
+				}
+				if (!isLoopRunning) {
+					lastUpdatedAt = performance.now()
+					isLoopRunning = true
+					PlayerMaid.Give(OnPreRender(Update), "Timestep")
+				}
+			}
+
+			const OnPlayerStateEvent = () => {
+				const live = GetLivePlaybackState()
+				if (live === undefined) {
+					return
+				}
+				if (live.isPaused || live.isBuffering) {
+					pauseSettleUntil = (performance.now() + PauseSettleDurationMs)
+					// Sync immediately on pause or seek-while-paused
+					if (Math.abs(live.positionSeconds - Timestamp) > 0.05) {
+						EnsureLoopRunning(true)
+					} else {
+						EnsureLoopRunning(false)
+					}
+				} else {
+					EnsureLoopRunning(false)
+				}
+			}
+
+			const OnVisibilityChange = () => {
+				if (document.hidden) {
+					StopLoop()
+				} else {
+					EnsureLoopRunning(true)
+				}
+			}
+
+			SpotifyPlatform.PlayerAPI._events.addListener("update", OnPlayerStateEvent)
+			PlayerMaid.Give(() => SpotifyPlatform.PlayerAPI._events.removeListener("update", OnPlayerStateEvent))
+
+			document.addEventListener("visibilitychange", OnVisibilityChange)
+			PlayerMaid.Give(() => document.removeEventListener("visibilitychange", OnVisibilityChange))
+
+			PlayerMaid.GiveItems(
+				SongChangedSignal.Connect(() => EnsureLoopRunning(true)),
+				IsPlayingChangedSignal.Connect(() => {
+					if (!IsPlaying) {
+						pauseSettleUntil = (performance.now() + PauseSettleDurationMs)
+					}
+					EnsureLoopRunning(false)
+				})
+			)
+
+			// Start initial sync immediately
+			EnsureLoopRunning(true)
 		}
 	}
 )

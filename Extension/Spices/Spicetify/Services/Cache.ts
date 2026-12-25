@@ -44,12 +44,22 @@ export const GetInstantStore = <InstantStoreTemplate extends InstantStoreItems>(
 	let store: InstantStore = (undefined as unknown as InstantStore)
 	{
 		if ((IsDevelopment === false) || (forceNewData === undefined)) {
-			const serializedStore = localStorage.getItem(storeName)
-			if (serializedStore !== null) {
-				const parsedStore = JSON.parse(serializedStore) as InstantStore
-				if (parsedStore.Version === version) {
-					store = parsedStore
+			try {
+				const serializedStore = localStorage.getItem(storeName)
+				if (serializedStore !== null) {
+					const parsedStore = JSON.parse(serializedStore) as InstantStore
+					if (
+						(parsedStore !== null)
+						&& (typeof parsedStore === "object")
+						&& (parsedStore.Version === version)
+						&& (parsedStore.Items !== null)
+						&& (typeof parsedStore.Items === "object")
+					) {
+						store = parsedStore
+					}
 				}
+			} catch (error) {
+				console.warn(`Failed to read InstantStore (${storeName}):`, error)
 			}
 		}
 
@@ -90,7 +100,13 @@ export const GetInstantStore = <InstantStoreTemplate extends InstantStoreItems>(
 	return Object.freeze(
 		{
 			Items: store.Items as InstantStoreTemplate,
-			SaveChanges: () => localStorage.setItem(storeName, JSON.stringify(store))
+			SaveChanges: () => {
+				try {
+					localStorage.setItem(storeName, JSON.stringify(store))
+				} catch (error) {
+					console.warn(`Failed to save InstantStore (${storeName}):`, error)
+				}
+			}
 		}
 	)
 }
@@ -105,15 +121,48 @@ export const SetDynamicStoreItem = (storeName: string, itemName: string, content
 )
 
 // Expire Store
-const GetFromCacheAPI = <C>(storeName: string, itemName: string): Promise<C | undefined> => (
-	caches.open(storeName)
-	.then(cache => cache.match(`/${itemName}`))
-	.then(response => response?.json())
-)
-const UpdateCacheAPI = (storeName: string, itemName: string, content: unknown): Promise<void> => (
-	caches.open(storeName)
-	.then(
-		cache => cache.put(
+const ComputeExpirationTimestamp = (
+	settings: ExpirationSettings,
+	now: Date = new Date()
+): number => {
+	const expireAtDate = new Date(now.getTime())
+	if (settings.Unit === "Weeks") {
+		expireAtDate.setDate(expireAtDate.getDate() + (settings.Duration * 7))
+	} else {
+		const targetYear = expireAtDate.getFullYear()
+		const targetMonthIndex = expireAtDate.getMonth() + settings.Duration
+		const originalDay = expireAtDate.getDate()
+		const daysInTargetMonth = new Date(targetYear, targetMonthIndex + 1, 0).getDate()
+		// Set day to 1 before changing year/month to prevent JS Date rollover overflow
+		expireAtDate.setDate(1)
+		expireAtDate.setFullYear(targetYear, targetMonthIndex, Math.min(originalDay, daysInTargetMonth))
+	}
+	return expireAtDate.getTime()
+}
+
+const GetFromCacheAPI = async <C>(storeName: string, itemName: string): Promise<C | undefined> => {
+	try {
+		if (typeof caches === "undefined") {
+			return undefined
+		}
+		const cache = await caches.open(storeName)
+		const response = await cache.match(`/${itemName}`)
+		if (response === undefined) {
+			return undefined
+		}
+		return (await response.json()) as C
+	} catch (error) {
+		console.warn(`Failed to read Cache API (${storeName}/${itemName}):`, error)
+		return undefined
+	}
+}
+const UpdateCacheAPI = async (storeName: string, itemName: string, content: unknown): Promise<void> => {
+	try {
+		if (typeof caches === "undefined") {
+			return
+		}
+		const cache = await caches.open(storeName)
+		await cache.put(
 			`/${itemName}`,
 			new Response(
 				JSON.stringify(content),
@@ -124,14 +173,11 @@ const UpdateCacheAPI = (storeName: string, itemName: string, content: unknown): 
 				}
 			)
 		)
-	)
-	.catch(
-		error => {
-			console.warn(`Failed to Update Cache API (${storeName}/${itemName})`)
-			console.error(error)
-		}
-	)
-)
+	} catch (error) {
+		console.warn(`Failed to Update Cache API (${storeName}/${itemName})`)
+		console.error(error)
+	}
+}
 
 type ExpireStoreInterface<ItemType> = {
 	GetItem: (itemName: string) => Promise<ItemType | undefined>;
@@ -158,8 +204,8 @@ export const GetExpireStore = <ItemType>(
 					GetFromCacheAPI<ExpireItem<ItemType>>(storeName, itemName)
 					.then(
 						expireItem => {
-							// If we don't have an item then just force-return
-							if (expireItem === undefined) {
+							// If we don't have a valid item then just force-return
+							if ((expireItem === undefined) || (expireItem === null) || (typeof expireItem !== "object")) {
 								return undefined
 							}
 			
@@ -169,7 +215,7 @@ export const GetExpireStore = <ItemType>(
 							}
 			
 							// Check if we're expired
-							if (expireItem.ExpiresAt < Date.now()) {
+							if ((typeof expireItem.ExpiresAt !== "number") || (expireItem.ExpiresAt < Date.now())) {
 								return undefined
 							}
 			
@@ -181,15 +227,7 @@ export const GetExpireStore = <ItemType>(
 			),
 			SetItem: (itemName: string, content: ItemType) => {
 				// Determine when we expire
-				const expireAtDate = new Date()
-				expireAtDate.setHours(0, 0, 0, 0)
-				if (itemExpirationSettings.Unit == "Weeks") {
-					expireAtDate.setDate(expireAtDate.getDate() + (itemExpirationSettings.Duration * 7))
-				} else {
-					expireAtDate.setMonth(expireAtDate.getMonth() + itemExpirationSettings.Duration)
-					expireAtDate.setDate(0)
-				}
-				const expireAt = expireAtDate.getTime()
+				const expireAt = ComputeExpirationTimestamp(itemExpirationSettings)
 	
 				// Create our expire-item
 				const expireItem: ExpireItem<ItemType> = {

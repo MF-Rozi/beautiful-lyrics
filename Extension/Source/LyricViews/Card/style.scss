@@ -61,7 +61,7 @@
 			padding-block-end: calc(var(--encore-spacing-tighter-4, 4px) - 1px);
 			padding-inline-start: calc(var(--encore-spacing-base, 16px) - 1px);
 			padding-inline-end: calc(var(--encore-spacing-base, 16px) - 1px);
-			border: 1px solid rgb(255 255 255 / 62%);
+			border: 1px solid color-mix(in srgb, currentColor 62%, transparent);
 			box-sizing: border-box;
 
 			position: relative;
@@ -73,10 +73,10 @@
 			vertical-align: middle;
 			transform: translate3d(0px, 0px, 0px);
 
-			color: var(--text-base, #000000);
+			color: var(--text-base, var(--spice-text, #ffffff));
 			font-size: 0.875rem;
 			font-weight: 700;
-			font-family: var(--font-family, CircularSp, CircularSp-Arab, CircularSp-Hebr, CircularSp-Cyrl, CircularSp-Grek, CircularSp-Deva, var(--fallback-fonts, sans-serif));
+			font-family: var(--encore-body-font-stack, var(--font-family, CircularSp, CircularSp-Arab, CircularSp-Hebr, CircularSp-Cyrl, CircularSp-Grek, CircularSp-Deva, var(--fallback-fonts, sans-serif)));
 			text-align: center;
 			text-decoration: none;
 			text-transform: none;
@@ -124,7 +124,7 @@
 		flex: 1;
 		-webkit-box-flex: 1;
 
-		font-family: CircularSpTitle, CircularSpTitle-Tall, CircularSp-Arab, CircularSp-Hebr, CircularSp-Cyrl, CircularSp-Grek, CircularSp-Deva, var(--fallback-fonts, sans-serif);
+		font-family: var(--encore-title-font-stack, var(--encore-body-font-stack, sans-serif));
 		font-size: 1.5rem;
 		line-height: 2.5rem;
 
@@ -138,10 +138,15 @@
 		.ContentContainer {
 			display: block;
 			width: 100cqw;
-			height: 25cqh;
+			height: min(25cqh, 250px);
 			container-type: size;
 
 			z-index: 100;
+
+			.Lyrics {
+				margin-top: 8px;
+				margin-bottom: 110px;
+			}
 		}
 	}
 }

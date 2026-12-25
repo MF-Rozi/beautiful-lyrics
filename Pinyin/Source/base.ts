@@ -1,15 +1,17 @@
-const PinyinURL = "https://pinyin.socalifornian.live"
 const GetZIDictionary = (): Promise<Record<number, string>> => (
-	import(`${PinyinURL}/dict-zi.mjs`).then(module => module.default)
+	import("./Data/dict-zi.mjs").then(module => module.default)
 ) // 单个汉字拼音数据。
+// Phrase and surname dictionaries (~1.97 MB combined) are omitted because
+// beautiful-lyrics calls pinyin with segment: false and default normal mode.
+// Falling back to empty maps preserves the full class API while keeping bundles small.
 const GetPhrasesDictionary = (): Promise<Record<string, string[][]>> => (
-	import(`${PinyinURL}/phrases-dict.mjs`).then(module => module.default)
-) // 词组拼音数据。
+	Promise.resolve({})
+)
 const GetSurnamePinyinData = (): Promise<Record<string, string[][]>> => (
-	import(`${PinyinURL}/surname.mjs`).then(module => module.default)
+	Promise.resolve({})
 )
 const GetCompoundSurnamePinyinData = (): Promise<Record<string, string[][]>> => (
-	import(`${PinyinURL}/compound_surname.mjs`).then(module => module.default)
+	Promise.resolve({})
 )
 
 import { segment } from "./segment.ts";

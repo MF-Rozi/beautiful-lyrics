@@ -23,16 +23,8 @@ const BlurScale = 1.25 // How much we scale the blur by
 
 // Behavior Constants
 const UserScrollingStopsAfter = 0.75 // Determines how long after the user stops scrolling that we allow auto-scrolling
-const AutoScrollingStopsAfter = (1 / 30) // Determines how long after the last auto-scroll that we mark that aren't anymore
-
-// Helper Method
-const GetTotalElementHeight = (element: HTMLElement): number => {
-	const style = globalThis.getComputedStyle(element)
-	const marginTop = parseFloat(style.marginTop)
-	const marginBottom = parseFloat(style.marginBottom)
-
-	return (element.offsetHeight + marginTop + marginBottom)
-}
+const AutoScrollingStopsAfter = 0.15 // Grace period between smooth-scroll frames before marking auto-scroll complete
+const AutoScrollingMaxDuration = 0.6 // Safety timeout if scrollend never fires for a programmatic scroll
 
 // Class
 export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Giveable {
@@ -79,7 +71,7 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 		// On scroll, block auto-scrolling
 		this.WatchAutoScrollBlocking()
 
-		// Watch for size changes
+		// Watch for size changes on both viewport and lyrics content (e.g. fonts, interludes, resize)
 		const resizeObserver = this.Maid.Give(
 			new ResizeObserver(
 				() => {
@@ -92,6 +84,7 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 			)
 		)
 		resizeObserver.observe(this.ScrollContainer)
+		resizeObserver.observe(this.LyricsContainer)
 
 		// Immediately update our heights
 		this.UpdateLyricHeights()
@@ -119,18 +112,24 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 		}
 	}
 
-	private WatchAutoScrollBlocking() {
-		const callback = () => {
-			if (this.AutoScrolling === false) {
-				this.ToggleAutoScrollBlock(true)
+	private MarkUserScrolling() {
+		this.AutoScrolling = false
+		this.Maid.Clean("WaitForAutoScroll")
+		this.ToggleAutoScrollBlock(true)
 
-				this.Maid.Give(
-					Timeout(
-						UserScrollingStopsAfter,
-						() => this.MoveToActiveLyrics()
-					),
-					"WaitForUserToStopScrolling"
-				)
+		this.Maid.Give(
+			Timeout(
+				UserScrollingStopsAfter,
+				() => this.MoveToActiveLyrics()
+			),
+			"WaitForUserToStopScrolling"
+		)
+	}
+
+	private WatchAutoScrollBlocking() {
+		const onScroll = () => {
+			if ((this.AutoScrolling === false) || this.Scroller.isDragging) {
+				this.MarkUserScrolling()
 			} else {
 				this.Maid.Give(
 					Timeout(
@@ -142,41 +141,87 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 			}
 		}
 
-		this.ScrollerObject.addEventListener("scroll", callback)
-		this.Maid.Give(() => this.ScrollerObject.removeEventListener("scroll", callback))
+		const onScrollEnd = () => {
+			if (this.AutoScrolling) {
+				this.AutoScrolling = false
+				this.Maid.Clean("WaitForAutoScroll")
+			}
+		}
+
+		const onUserInput = () => {
+			if (this.AutoScrolling || !this.AutoScrollBlocked) {
+				this.MarkUserScrolling()
+			} else {
+				this.Maid.Give(
+					Timeout(
+						UserScrollingStopsAfter,
+						() => this.MoveToActiveLyrics()
+					),
+					"WaitForUserToStopScrolling"
+				)
+			}
+		}
+
+		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target
+			if ((target instanceof Element) && (target.closest(".simplebar-track") !== null)) {
+				onUserInput()
+			}
+		}
+
+		this.ScrollerObject.addEventListener("scroll", onScroll, { passive: true })
+		this.ScrollerObject.addEventListener("scrollend", onScrollEnd, { passive: true })
+		this.ScrollContainer.addEventListener("wheel", onUserInput, { passive: true })
+		this.ScrollContainer.addEventListener("touchstart", onUserInput, { passive: true })
+		this.ScrollContainer.addEventListener("pointerdown", onPointerDown, { passive: true })
+
+		this.Maid.Give(() => {
+			this.ScrollerObject.removeEventListener("scroll", onScroll)
+			this.ScrollerObject.removeEventListener("scrollend", onScrollEnd)
+			this.ScrollContainer.removeEventListener("wheel", onUserInput)
+			this.ScrollContainer.removeEventListener("touchstart", onUserInput)
+			this.ScrollContainer.removeEventListener("pointerdown", onPointerDown)
+		})
 	}
 
 	private HandleLyricActiveStateChanges() {
 		for(const vocalGroup of this.VocalGroups as VocalGroups<SyncedVocals>) {
+			const hasInterlude = (vocalGroup.GroupContainer.querySelector(".Interlude") !== null)
 			for(const vocal of vocalGroup.Vocals) {
 				this.Maid.Give(
-					vocal.ActivityChanged.Connect(() => this.MoveToActiveLyrics(true))
+					vocal.ActivityChanged.Connect(() => {
+						if (hasInterlude || (this.GroupDimensions.length !== this.VocalGroups.length)) {
+							this.UpdateLyricHeights()
+						}
+						this.MoveToActiveLyrics(true)
+					})
 				)
 			}
 		}
 	}
 
 	private UpdateLyricHeights() {
-		// Clear our heights
-		this.GroupDimensions = []
+		// Measure rendered positions directly relative to LyricsContainer (tracks interludes, wrapping, and font loads)
+		const nextDimensions: { Height: number; Center: number }[] = []
+		let changed = (this.GroupDimensions.length !== this.VocalGroups.length)
+		for (let i = 0; i < this.VocalGroups.length; i++) {
+			const element = this.VocalGroups[i].GroupContainer
+			const halfHeight = (element.offsetHeight / 2)
+			const center = (element.offsetTop + halfHeight)
+			nextDimensions.push({ Height: halfHeight, Center: center })
 
-		// Now update our heights
-		let totalHeight = 0
-		for (const vocalGroup of this.VocalGroups) {
-			const groupHeight = GetTotalElementHeight(vocalGroup.GroupContainer)
-
-			this.GroupDimensions.push(
-				{
-					Height: (groupHeight / 2),
-					Center: (totalHeight + (groupHeight / 2))
+			if (!changed) {
+				const prev = this.GroupDimensions[i]
+				if ((prev.Height !== halfHeight) || (prev.Center !== center)) {
+					changed = true
 				}
-			)
-			totalHeight += groupHeight
+			}
 		}
 
-		// Update our container height
-		this.LyricsContainer.style.height = `${totalHeight}px`
-		this.Scroller.recalculate()
+		this.GroupDimensions = nextDimensions
+		if (changed) {
+			this.Scroller.recalculate()
+		}
 	}
 
 	private DetermineLyricBlur() {
@@ -240,23 +285,31 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 			return
 		}
 
+		// Ensure we have valid layout measurements
+		const scrollViewportHeight = this.ScrollContainer.offsetHeight
+		if (scrollViewportHeight <= 0) {
+			return
+		}
+		if (this.GroupDimensions.length !== this.VocalGroups.length) {
+			this.UpdateLyricHeights()
+		}
+
 		// Grab the margin that the lyrics-container adds at the top (this affects our scroll-position)
 		const lyricsContainerStyle = globalThis.getComputedStyle(this.LyricsContainer)
-		const lyricsContainerMarginTop = parseInt(lyricsContainerStyle.marginTop!)
+		const lyricsContainerMarginTop = (parseFloat(lyricsContainerStyle.marginTop) || 0)
 		
 		// Check if we have an offset defined
 		const offset = (
-			(lyricsContainerStyle.getPropertyValue("--use-offset") === "1")
-			? parseInt(lyricsContainerStyle.lineHeight!)
+			(lyricsContainerStyle.getPropertyValue("--use-offset").trim() === "1")
+			? (parseFloat(lyricsContainerStyle.lineHeight) || 0)
 			: 0
 		)
 
-		// Determine our minimum distance away from the top
-		const scrollViewportHeight = this.ScrollContainer.offsetHeight
+		// Determine our target visual center within the viewport
 		const viewportCenter = ((scrollViewportHeight / 2) - offset)
 		const minimumDistanceToAutoScroll = (viewportCenter - lyricsContainerMarginTop)
 		const currentScrollTop = this.ScrollerObject.scrollTop
-		const maximumScrollTop = (this.ScrollerObject.scrollHeight - scrollViewportHeight)
+		const maximumScrollTop = Math.max(0, (this.ScrollerObject.scrollHeight - scrollViewportHeight))
 
 		// Grab our active vocal-groups
 		const activeVocalGroups = []
@@ -290,6 +343,8 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 		}
 		center /= activeVocalGroups.length
 
+		const centerInScrollContent = (center + lyricsContainerMarginTop)
+
 		// First determine if we're even past our minimum distance yet
 		let scrollY: (number | undefined)
 		if (
@@ -300,8 +355,8 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 			if (this.AutoScrollBlocked) {
 				// Check if our center is on-screen
 				if (
-					(center >= (currentScrollTop - totalHalfHeight))
-					&& (center <= (currentScrollTop + scrollViewportHeight))
+					(centerInScrollContent >= (currentScrollTop - totalHalfHeight))
+					&& (centerInScrollContent <= (currentScrollTop + scrollViewportHeight + totalHalfHeight))
 				) {
 					this.ToggleAutoScrollBlock(false)
 					this.DetermineLyricBlur()
@@ -310,8 +365,8 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 
 			// Now if we are not blocked we can proceed
 			if (this.AutoScrollBlocked === false) {
-				// Set our scroll to the distance from the minimum
-				scrollY = ((center - viewportCenter) + lyricsContainerMarginTop + offset)
+				// Align element center (center + marginTop) with viewportCenter without double-counting offset
+				scrollY = (centerInScrollContent - viewportCenter)
 			}
 		} else if (currentScrollTop > 0) {
 			scrollY = 0
@@ -324,8 +379,23 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 	}
 
 	private ScrollTo(yPosition: number) {
+		const scrollViewportHeight = this.ScrollContainer.offsetHeight
+		const maximumScrollTop = Math.max(0, (this.ScrollerObject.scrollHeight - scrollViewportHeight))
+		const clampedY = Math.max(0, Math.min(maximumScrollTop, yPosition))
+
+		if (Math.abs(this.ScrollerObject.scrollTop - clampedY) < 1) {
+			return
+		}
+
 		this.AutoScrolling = true
-		this.ScrollerObject.scrollTop = yPosition
+		this.Maid.Give(
+			Timeout(
+				AutoScrollingMaxDuration,
+				() => this.AutoScrolling = false
+			),
+			"WaitForAutoScroll"
+		)
+		this.ScrollerObject.scrollTop = clampedY
 		this.Scroller.scrollY()
 	}
 
@@ -339,7 +409,9 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 			return
 		}
 
+		this.Maid.Clean("WaitForUserToStopScrolling")
 		this.ToggleAutoScrollBlock(false)
+		this.UpdateLyricHeights()
 
 		if (skippedByVocal) {
 			this.Maid.Clean("ForceToActiveCSS")
@@ -351,10 +423,11 @@ export class LyricsScroller<V extends (BaseVocals | SyncedVocals)> implements Gi
 			)
 		}
 
-		this.MoveToActiveLyrics()
+		this.MoveToActiveLyrics(true)
 	}
 
 	public ForceToTop() {
+		this.Maid.Clean("WaitForUserToStopScrolling")
 		this.ToggleAutoScrollBlock(false)
 		this.ScrollTo(0)
 	}

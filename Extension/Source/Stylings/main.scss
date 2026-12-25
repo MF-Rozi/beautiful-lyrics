@@ -1,15 +1,17 @@
+// Uses Spotify's native Encore font stack via CSS custom properties (no missing /fonts/*.woff2 requests)
 body:has(.SliderBar.Active) {
 	cursor: pointer;
 }
 
-.Root__right-sidebar:has(.main-nowPlayingView-section, canvas) {
+.Root__right-sidebar:has(.main-nowPlayingView-section, [data-npv-root], canvas) {
 	--background-tint: color-mix(
 		in srgb,
-		rgb(var(--spice-rgb-selected-row)) 7%,
+		rgb(var(--spice-rgb-selected-row, 255, 255, 255)) 7%,
 		transparent
 	);
 	--spice-card: var(--background-tint);
 	--background-tinted-base: var(--background-tint);
+	--section-background-base: var(--background-tint);
 
 	.main-nowPlayingView-content {
 		background: transparent;
@@ -20,13 +22,29 @@ body:has(.SliderBar.Active) {
 	}
 
 	.BeautifulLyricsBackground {
-		div[data-overlayscrollbars-viewport], div[data-overlayscrollbars-viewport] > div {
+		background: transparent !important;
+
+		&::before {
+			background: transparent !important;
+		}
+
+		[data-npv-root],
+		div[data-overlayscrollbars-viewport],
+		div[data-overlayscrollbars-viewport] > div {
 			background: transparent !important;
 		}
 	}
 
-	.BeautifulLyricsBackground div:has(> video) {
+	.BeautifulLyricsBackground div:has(> video),
+	.BeautifulLyricsBackground [data-canvas-surface] {
 		mask: linear-gradient(
+			180deg,
+			transparent 0,
+			transparent 0px, black 0px,
+			black 70%, transparent 100%,
+			transparent
+		);
+		-webkit-mask: linear-gradient(
 			180deg,
 			transparent 0,
 			transparent 0px, black 0px,
@@ -37,6 +55,11 @@ body:has(.SliderBar.Active) {
 		video {
 			filter: opacity(0.75) brightness(0.5);
 		}
+	}
+
+	// Dim nested canvas layers under Spotify's canvas surface without relying on brittle div child counts
+	.BeautifulLyricsBackground [data-canvas-surface] canvas:not(.BeautifulLyricsBackground-Container) {
+		opacity: 0.35;
 	}
 
 	.BeautifulLyricsBackground .main-nowPlayingView-coverArtContainer div:has(video) {
@@ -63,21 +86,21 @@ body:has(.SliderBar.Active) {
 		}
 	}
 
-	button[type="button"] {
+	.main-nowPlayingView-section button[type="button"]:is(
+		.Button-sm-buttonSecondary-useBrowserDefaultFocusStyle,
+		.Button-sm-buttonSecondary-isUsingKeyboard-useBrowserDefaultFocusStyle
+	) {
 		background-color: transparent !important;
 		color: rgba(255, 255, 255, 0.8);
-
-		.Button-sm-buttonSecondary-useBrowserDefaultFocusStyle,
-		.Button-sm-buttonSecondary-isUsingKeyboard-useBrowserDefaultFocusStyle {
-			border: 1px solid rgba(255, 255, 255, 0.5);
-		}
+		border: 1px solid rgba(255, 255, 255, 0.5);
 	}
 }
 
 // Improves scroll-bar
 .os-host:has(.BeautifulLyricsBackground),
 #lyrics-cinema,
-.Root__main-view:has(.BeautifulLyricsBackground) {
+.Root__main-view:has(.BeautifulLyricsBackground),
+.Root__right-sidebar:has(.BeautifulLyricsBackground) {
 	.os-scrollbar {
 		padding: 5px;
 
@@ -120,6 +143,7 @@ body:has(.SliderBar.Active) {
 		pointer-events: none;
 		overflow: hidden;
 		border-radius: var(--section-border-radius, 8px);
+		z-index: 0;
 
 		filter: saturate(1.5) brightness(0.8); // Blur-related
 	}

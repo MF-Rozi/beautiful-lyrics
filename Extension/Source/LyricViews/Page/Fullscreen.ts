@@ -930,11 +930,13 @@ export default class PageView implements Giveable {
 					}
 
 					// Close ourselves when the song changes (obvious reasons)
-					SongChanged.Connect(
-						() => {
-							SetAddToPlaylistCoverOpenState(false)
-							delete library.Items
-						}
+					this.Maid.Give(
+						SongChanged.Connect(
+							() => {
+								SetAddToPlaylistCoverOpenState(false)
+								delete library.Items
+							}
+						)
 					)
 				}
 			}
@@ -1016,10 +1018,12 @@ export default class PageView implements Giveable {
 						const notFullscreen = (document.fullscreenElement === null)
 						if (shouldBeFullscreen === notFullscreen) {
 							if (shouldBeFullscreen) {
-								delete SpotifyHistory.location.state.FromPlaybar // Consume this flag (prevents non-user input fullscreen)
-								document.documentElement.requestFullscreen()
+								if (SpotifyHistory.location.state !== undefined && SpotifyHistory.location.state !== null) {
+									delete SpotifyHistory.location.state.FromPlaybar // Consume this flag (prevents non-user input fullscreen)
+								}
+								document.documentElement.requestFullscreen().catch(() => {})
 							} else {
-								document.exitFullscreen()
+								document.exitFullscreen().catch(() => {})
 							}
 						}
 					}
@@ -1435,7 +1439,7 @@ export default class PageView implements Giveable {
 						}
 					}
 				)
-				volumeSlider.SetProgress(SpotifyPlayer.getVolume())
+				volumeSlider.SetProgress(SpotifyPlayer.getVolume() ?? 1)
 			}
 
 			// Handle our timeline
@@ -1652,8 +1656,10 @@ export default class PageView implements Giveable {
 					}
 				}
 				Update()
-				SongChanged.Connect(Update)
-				SongDetailsLoaded.Connect(Update)
+				this.Maid.GiveItems(
+					SongChanged.Connect(Update),
+					SongDetailsLoaded.Connect(Update)
+				)
 			}
 
 			// Handle toggling our controls visibility
@@ -1853,8 +1859,8 @@ export default class PageView implements Giveable {
 					globalThis.addEventListener("mousemove", checkMovement)
 					globalThis.addEventListener("blur", ForceHideControls)
 					this.Maid.GiveItems(
-						() => mediaSpace.removeEventListener("mouseover", MarkCoverArtHover),
-						() => mediaSpace.removeEventListener("mouseout", UnmarkCoverArtHover),
+						() => mediaSpace.removeEventListener("mouseenter", MarkCoverArtHover),
+						() => mediaSpace.removeEventListener("mouseleave", UnmarkCoverArtHover),
 						() => globalThis.removeEventListener("mouseover", allowMovement),
 						() => globalThis.removeEventListener("mouseout", disallowMovement),
 						() => globalThis.removeEventListener("mousemove", checkMovement),
@@ -1868,9 +1874,11 @@ export default class PageView implements Giveable {
 		document.body.appendChild(container)
 
 		// Hide the main content for memory/rendering performance
-		const mainContent = document.querySelector<HTMLDivElement>("#main")!
-		mainContent.style.display = "none"
-		this.Maid.Give(() => mainContent.style.display = "")
+		const mainContent = document.querySelector<HTMLDivElement>("#main")
+		if (mainContent !== null) {
+			mainContent.style.display = "none"
+			this.Maid.Give(() => mainContent.style.display = "")
+		}
 
 		// Handle watching for no-songs
 		{
@@ -1888,7 +1896,7 @@ export default class PageView implements Giveable {
 	public Close() {
 		// If we are fullscreen, exit out of it
 		if (document.fullscreenElement !== null) {
-			document.exitFullscreen()
+			document.exitFullscreen().catch(() => {})
 		}
 
 		// If we have a last-page then go there

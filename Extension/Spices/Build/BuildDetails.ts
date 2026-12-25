@@ -13,7 +13,18 @@ if (BuildName.match(/^[\w_-]+$/) === null) {
 	throw new Error(`Invalid Build-Name (${BuildName})`)
 }
 export const SpicetifyEntryPoint: string = `${BuildName}.mjs`
-export const SpicetifyEntryPointPath: string = join(await GetSpicetifyExtensionsDirectory(), SpicetifyEntryPoint)
+let cachedSpicetifyEntryPointPath: (Promise<string> | undefined)
+export const GetSpicetifyEntryPointPath = (): Promise<string> => {
+	if (cachedSpicetifyEntryPointPath === undefined) {
+		cachedSpicetifyEntryPointPath = GetSpicetifyExtensionsDirectory().then(
+			directory => join(directory, SpicetifyEntryPoint)
+		)
+		cachedSpicetifyEntryPointPath.catch(() => {
+			cachedSpicetifyEntryPointPath = undefined
+		})
+	}
+	return cachedSpicetifyEntryPointPath
+}
 
 export const BuildVersion: string = buildJSON.Version
 if (BuildVersion.match(/^\d+\.\d+\.\d+$/) === null) {
@@ -30,5 +41,8 @@ export const BuildReleaseLocation: (
 		Type: "Hosted",
 		Url: string,
 		VersionCheckUrl: string
+	}
+	| {
+		Type: "SelfContained"
 	}
 ) = buildJSON.ReleaseLocation

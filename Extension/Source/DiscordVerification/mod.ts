@@ -3,7 +3,7 @@ import {
 	GlobalMaid,
 	OnSpotifyReady,
 	HistoryLocation, SpotifyHistory,
-	ShowNotification, SpotifyFetch
+	ShowNotification
 } from "@Spices/Spicetify/Services/Session.ts"
 import { Timeout } from "@Universal/Modules/Scheduler.ts"
 
@@ -25,9 +25,8 @@ OnSpotifyReady
 				)
 			)
 
-			let discordId: bigint
 			try {
-				discordId = BigInt(rawDiscordId)
+				BigInt(rawDiscordId)
 			} catch (_) {
 				ShowNotification(
 					`Cannot Verify Your Discord Account (Invalid Discord Id, ${rawDiscordId})`,
@@ -38,30 +37,11 @@ OnSpotifyReady
 			}
 
 			ShowNotification(
-				`Verifying your Discord Account with <b>Beautiful Lyrics</b>...`,
+				`Discord verification service is no longer hosted.`,
 				"warning",
-				10
+				6
 			)
-
-			const result = await SpotifyFetch(
-				`https://beautiful-lyrics.socalifornian.live/Discord/Spotify/Verify?DiscordId=${discordId}`
-			)
-			if (result.status !== 200) {
-				ShowNotification(
-					`Failed to Verify Your Discord Account :( </br> Status Code: ${
-						result.status
-					} </br> Error Message: ${await result.text()}`,
-					"error",
-					10
-				)
-				return
-			}
-
-			ShowNotification(
-				`Successfully Verified Your Discord Account with <b>Beautiful Lyrics</b>! <br> Check the Discord!`,
-				"success",
-				10
-			)
+			return
 		}
 		CheckForVerifySignal(SpotifyHistory.location)
 		GlobalMaid.Give(SpotifyHistory.listen(CheckForVerifySignal))

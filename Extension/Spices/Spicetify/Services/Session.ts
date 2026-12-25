@@ -18,7 +18,7 @@ export type HistoryLocation = {
 export const GlobalMaid: Maid = new Maid()
 
 // Development Environment Flag (useful for testing purposes)
-export const IsDevelopment: boolean = import.meta.url.includes("localhost")
+export const IsDevelopment: boolean = (typeof import.meta?.url === "string") && import.meta.url.includes("localhost")
 
 // Store all our Spotify Services
 // deno-lint-ignore no-explicit-any
@@ -138,25 +138,114 @@ type TokenProviderResponse = {
 	expiresAtTime: number,
 	tokenType: "Bearer"
 }
+const MaxTokenFetchRetries = 3
+const TokenRetryBaseDelayMs = 250
 let tokenProviderResponse: (TokenProviderResponse | undefined)
 let accessTokenPromise: Promise<string> | undefined
+
+const FetchSpotifyAccessTokenWithRetry = (attempt: number): Promise<string> => {
+	if (SpotifyInternalFetch === undefined) {
+		return Promise.reject(new Error("SpotifyInternalFetch is not ready"))
+	}
+
+	return (
+		SpotifyInternalFetch.get("sp://oauth/v2/token")
+		.then(
+			(result: TokenProviderResponse) => {
+				if (!result || (typeof result.accessToken !== "string") || (result.accessToken.length === 0)) {
+					throw new Error("Invalid access token response")
+				}
+				const expiresAtTime = Number(result.expiresAtTime)
+				const timeUntilRefresh = Number.isFinite(expiresAtTime)
+					? Math.max(0, ((expiresAtTime - Date.now()) / 1000))
+					: 0
+				if (timeUntilRefresh <= 2) {
+					tokenProviderResponse = undefined
+					if (attempt >= MaxTokenFetchRetries) {
+						throw new Error("Access token expired immediately after refresh")
+					}
+					return (
+						new Promise<void>(resolve => GlobalMaid.Give(Timeout(timeUntilRefresh, resolve)))
+						.then(() => FetchSpotifyAccessTokenWithRetry(attempt + 1))
+					)
+				}
+				tokenProviderResponse = {
+					...result,
+					expiresAtTime
+				}
+				return result.accessToken
+			}
+		)
+		.catch(
+			(error: unknown) => {
+				const message = (error instanceof Error) ? error.message : String(error)
+				// Means this method of fetching the token is not valid in the used version of Spotify
+				if (message.includes("Resolver not found")) {
+					const session = SpotifyPlatform?.Session
+					if ((session?.accessToken === undefined) || (session.accessToken.length === 0)) {
+						console.warn("Failed to find SpotifyPlatform.Session for fetching token")
+						throw new Error("Failed to find SpotifyPlatform.Session for fetching token")
+					}
+					const expiresAtTime = Number(session.accessTokenExpirationTimestampMs)
+					const timeUntilRefresh = Number.isFinite(expiresAtTime)
+						? Math.max(0, ((expiresAtTime - Date.now()) / 1000))
+						: 0
+					if (timeUntilRefresh <= 2) {
+						tokenProviderResponse = undefined
+						if (attempt >= MaxTokenFetchRetries) {
+							throw new Error("SpotifyPlatform.Session access token expired")
+						}
+						return (
+							new Promise<void>(resolve => GlobalMaid.Give(Timeout(timeUntilRefresh, resolve)))
+							.then(() => FetchSpotifyAccessTokenWithRetry(attempt + 1))
+						)
+					}
+					tokenProviderResponse = {
+						accessToken: session.accessToken,
+						expiresAtTime,
+						tokenType: "Bearer"
+					}
+					return tokenProviderResponse.accessToken
+				}
+
+				if (attempt >= MaxTokenFetchRetries) {
+					throw error
+				}
+
+				const backoffSeconds = ((TokenRetryBaseDelayMs * Math.pow(2, attempt)) / 1000)
+				return (
+					new Promise<void>(resolve => GlobalMaid.Give(Timeout(backoffSeconds, resolve)))
+					.then(() => FetchSpotifyAccessTokenWithRetry(attempt + 1))
+				)
+			}
+		)
+	)
+}
+
 export const GetSpotifyAccessToken = (): Promise<string> => {
 	// Determine if we're close to refreshing (meaning we should wait until then)
 	if (tokenProviderResponse !== undefined) {
-		const timeUntilRefresh = ((tokenProviderResponse.expiresAtTime - Date.now()) / 1000)
+		const timeUntilRefresh = Math.max(0, ((tokenProviderResponse.expiresAtTime - Date.now()) / 1000))
 		if (timeUntilRefresh <= 2) {
 			tokenProviderResponse = undefined
-			accessTokenPromise = (
-				new Promise(resolve => GlobalMaid.Give(Timeout(timeUntilRefresh, resolve)))
+			accessTokenPromise = undefined
+			const trackedPromise: Promise<string> = (
+				new Promise<void>(resolve => GlobalMaid.Give(Timeout(timeUntilRefresh, resolve)))
+				.then(() => FetchSpotifyAccessTokenWithRetry(0))
 				.then(
-					() => {
-						accessTokenPromise = undefined
-						return GetSpotifyAccessToken() // This actually causes a fetch to happen
+					token => token,
+					error => {
+						if (accessTokenPromise === trackedPromise) {
+							accessTokenPromise = undefined
+						}
+						throw error
 					}
 				)
 			)
-			return accessTokenPromise
+			accessTokenPromise = trackedPromise
+			return trackedPromise
 		}
+		return Promise.resolve(tokenProviderResponse.accessToken)
 	}
 
 	// If we already have an access-token promise, return it
@@ -165,35 +254,17 @@ export const GetSpotifyAccessToken = (): Promise<string> => {
 	}
 
 	// Otherwise, fetch a new access-token
-	accessTokenPromise = (
-		SpotifyInternalFetch.get("sp://oauth/v2/token")
-		.then(
-			(result: TokenProviderResponse) => {
-				tokenProviderResponse = result, accessTokenPromise = Promise.resolve(result.accessToken)
-				return GetSpotifyAccessToken() // Re-run this to make sure we don't need to refresh again
+	const trackedPromise: Promise<string> = FetchSpotifyAccessTokenWithRetry(0).then(
+		token => token,
+		error => {
+			if (accessTokenPromise === trackedPromise) {
+				accessTokenPromise = undefined
 			}
-		)
-		.catch(
-			(error: Error) => {
-				// Means this method of fetching the token is not valid in the used version of Spotify
-				if (error.message.includes("Resolver not found")) {
-					if (SpotifyPlatform.Session === undefined) {
-						console.warn("Failed to find SpotifyPlatform.Session for fetching token")
-					} else {
-						tokenProviderResponse = {
-							accessToken: SpotifyPlatform.Session.accessToken,
-							expiresAtTime: SpotifyPlatform.Session.accessTokenExpirationTimestampMs,
-							tokenType: "Bearer"
-						}
-						accessTokenPromise = Promise.resolve(tokenProviderResponse.accessToken)
-					}
-				}
-
-				return GetSpotifyAccessToken() // Retry fetching the token
-			}
-		)
+			throw error
+		}
 	)
-	return accessTokenPromise!
+	accessTokenPromise = trackedPromise
+	return trackedPromise
 }
 
 // Allows for Spotify API requests to be made without CosmosASYNC (which doesn't support all endpoints anymore)

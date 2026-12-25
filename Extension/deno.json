@@ -1,6 +1,7 @@
 {
 	"tasks": {
 		"test": "deno run --allow-read --allow-run --allow-net --allow-env --allow-write ./Tasks/Test.ts",
+		"test-romanization": "deno run --allow-read --allow-run --allow-net --allow-env --allow-write ./Tasks/TestRomanization.ts",
 		"release": "deno run --allow-read --allow-run --allow-net --allow-env --allow-write ./Tasks/Release.ts"
 	},
 

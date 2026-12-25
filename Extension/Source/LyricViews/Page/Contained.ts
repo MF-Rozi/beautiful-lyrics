@@ -123,6 +123,7 @@ export default class PageView implements Giveable {
 			this.Maid.Give(() => page.style.containerType = "")
 		}
 		container.appendChild(header)
+		page.scrollTop = 0
 		page.appendChild(container)
 
 		// Handle watching for no-songs

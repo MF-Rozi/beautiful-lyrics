@@ -111,10 +111,19 @@ const CreateSprings = () => {
 // Emphasis Evaluation Constants
 const MinimumEmphasizedDuration = 1
 const MaximumEmphasizedCharacters = 12
+const CjkBreakableRegex = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF00-\uFFEF]+$/u
+const GetDisplayText = (metadata: SyllableMetadata, isRomanized: boolean): string => {
+	if (isRomanized && (metadata.RomanizedText !== undefined)) {
+		return metadata.RomanizedText
+	}
+	return metadata.Text
+}
 const IsEmphasized = (metadata: SyllableMetadata, isRomanized: boolean) => {
+	const text = GetDisplayText(metadata, isRomanized)
 	return (
 		((metadata.EndTime - metadata.StartTime) >= MinimumEmphasizedDuration)
-		&& ((isRomanized && metadata.RomanizedText || metadata.Text).length <= MaximumEmphasizedCharacters)
+		&& (text.length > 0)
+		&& (text.length <= MaximumEmphasizedCharacters)
 	)
 }
 
@@ -190,7 +199,12 @@ export default class SyllableVocals implements SyncedVocals, Giveable {
 			// Determine what we are parenting to
 			let parentElement: HTMLElement = container
 			const syllableCount = syllableGroup.length
-			const isInWordGroup = (syllableCount > 1)
+			// Don't wrap CJK-only syllable runs in an unbreakable nowrap .Word span so long CJK lines can wrap cleanly
+			const isCjkBreakableGroup = (
+				(syllableCount > 1)
+				&& syllableGroup.every((syllable) => CjkBreakableRegex.test(GetDisplayText(syllable, isRomanized)))
+			)
+			const isInWordGroup = ((syllableCount > 1) && !isCjkBreakableGroup)
 			if (isInWordGroup) {
 				// Create our parent element
 				const parent = this.Maid.Give(document.createElement('span'))
@@ -234,15 +248,16 @@ export default class SyllableVocals implements SyncedVocals, Giveable {
 
 				// Determine whether or not our content is a set of letters or a single text
 				let letters: (AnimatedLetter[] | undefined)
+				const displayText = GetDisplayText(syllableMetadata, isRomanized)
 				if (isEmphasized) {
 					// Store all our "letters"
 					const letterTexts: string[] = []
-					for (const letter of (isRomanized && syllableMetadata.RomanizedText || syllableMetadata.Text)) {
+					for (const letter of displayText) {
 						letterTexts.push(letter)
 					}
 
 					// Now determine our relative timestep
-					const relativeTimestep = (1 / letterTexts.length)
+					const relativeTimestep = (1 / Math.max(letterTexts.length, 1))
 
 					// Now generate our letters
 					letters = []
@@ -274,18 +289,19 @@ export default class SyllableVocals implements SyncedVocals, Giveable {
 					}
 				} else {
 					// Update our text
-					syllableSpan.innerText = (isRomanized && syllableMetadata.RomanizedText || syllableMetadata.Text)
+					syllableSpan.innerText = displayText
 				}
 
 				// Determine our time information
 				const relativeStart = (syllableMetadata.StartTime - this.StartTime)
 				const relativeEnd = (syllableMetadata.EndTime - this.StartTime)
 
-				const relativeStartScale = (relativeStart / this.Duration)
-				const relativeEndScale = (relativeEnd / this.Duration)
+				const safeTotalDuration = (this.Duration > 0) ? this.Duration : 1
+				const relativeStartScale = (this.Duration > 0) ? (relativeStart / safeTotalDuration) : 0
+				const relativeEndScale = (this.Duration > 0) ? (relativeEnd / safeTotalDuration) : 1
 
-				const duration = (relativeEnd - relativeStart)
-				const durationScale = (relativeEndScale - relativeStartScale)
+				const duration = Math.max(0, (relativeEnd - relativeStart))
+				const durationScale = Math.max(0, (relativeEndScale - relativeStartScale))
 
 				// Now determine how we store our information
 				const syllableLiveText = {
@@ -438,9 +454,13 @@ export default class SyllableVocals implements SyncedVocals, Giveable {
 
 	// Public Methods
 	public Animate(songTimestamp: number, deltaTime: number, isImmediate?: true) {
-		// Determine our relative time elements
+		// Determine our relative time elements (guard zero-duration vocals against 0/0 = NaN)
 		const relativeTime = (songTimestamp - this.StartTime)
-		const timeScale = Clamp((relativeTime / this.Duration), 0, 1)
+		const timeScale = (
+			(this.Duration > 0)
+			? Clamp((relativeTime / this.Duration), 0, 1)
+			: ((relativeTime >= 0) ? 1 : 0)
+		)
 
 		// Determine if we should update our visual-states
 		const pastStart = (relativeTime >= 0), beforeEnd = (relativeTime <= this.Duration)
@@ -481,10 +501,11 @@ export default class SyllableVocals implements SyncedVocals, Giveable {
 			let isSleeping = true
 
 			for (const syllable of this.Syllables) {
-				// Determine our time-scale for the syllable
-				const syllableTimeScale = Clamp(
-					((timeScale - syllable.StartScale) / syllable.DurationScale),
-					0, 1
+				// Determine our time-scale for the syllable (guard zero-duration syllables against NaN)
+				const syllableTimeScale = (
+					(syllable.DurationScale > 0)
+					? Clamp(((timeScale - syllable.StartScale) / syllable.DurationScale), 0, 1)
+					: ((timeScale >= syllable.StartScale) ? 1 : 0)
 				)
 
 				// Handle our letters if we are emphasized
@@ -496,13 +517,15 @@ export default class SyllableVocals implements SyncedVocals, Giveable {
 					for (const letter of syllable.Letters) {
 						// Get our time-scales
 						const letterTime = (timeAlpha - letter.Start)
-						const letterTimeScale = Clamp(
-							(letterTime / letter.Duration),
-							0, 1
+						const letterTimeScale = (
+							(letter.Duration > 0)
+							? Clamp((letterTime / letter.Duration), 0, 1)
+							: ((letterTime >= 0) ? 1 : 0)
 						)
-						const glowTimeScale = Clamp(
-							(letterTime / letter.GlowDuration),
-							0, 1
+						const glowTimeScale = (
+							(letter.GlowDuration > 0)
+							? Clamp((letterTime / letter.GlowDuration), 0, 1)
+							: ((letterTime >= 0) ? 1 : 0)
 						)
 
 						// Now handle updating

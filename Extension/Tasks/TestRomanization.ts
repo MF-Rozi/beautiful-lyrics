@@ -59,7 +59,7 @@ const Check = (label, actual, expected) => {
 }
 
 // Version sanity check
-Check("ROMANIZER_VERSION >= 6", ROMANIZER_VERSION >= 6, true)
+Check("ROMANIZER_VERSION >= 7", ROMANIZER_VERSION >= 7, true)
 
 // Korean line-synced
 Check("KR line: 정신을 놓고 널", Aromanize("정신을 놓고 널"), "jeongsineul noko neol")
@@ -186,6 +186,94 @@ ClearJapaneseReadingOverrides()
 	})
 	const lead = sylLyrics.Type === "Syllable" && sylLyrics.Content[0].Type === "Vocal" ? sylLyrics.Content[0].Lead.Syllables : []
 	Check("Transform Syllable JP+KR+EN", RenderSyllables(lead), "itsushika futari jeongsineul noko Hello World!")
+}
+
+// Chinese Pinyin separator tests (Line & Syllable)
+{
+	const zhLines = await TransformProviderLyrics({
+		Type: "Line",
+		StartTime: 0,
+		EndTime: 25,
+		Content: [
+			{ Type: "Vocal", OppositeAligned: false, StartTime: 0, EndTime: 5, Text: "月亮代表我的心" },
+			{ Type: "Vocal", OppositeAligned: false, StartTime: 5, EndTime: 10, Text: "營造浪漫的約會 不害怕搞砸一切" },
+			{ Type: "Vocal", OppositeAligned: false, StartTime: 10, EndTime: 15, Text: "別用離開教我 失去的人最重要" },
+			{ Type: "Vocal", OppositeAligned: false, StartTime: 15, EndTime: 20, Text: "你，好不好？" },
+			{ Type: "Vocal", OppositeAligned: false, StartTime: 20, EndTime: 25, Text: "愛你 forever 一直" }
+		]
+	})
+	const getLineRom = (idx) => (zhLines.Type === "Line" && zhLines.Content[idx]?.Type === "Vocal" ? zhLines.Content[idx].RomanizedText : undefined)
+	Check("ZH line: 月亮代表我的心", getLineRom(0), "yuè-liàng-dài-biǎo-wǒ-de-xīn")
+	Check("ZH line: 營造浪漫的約會 不害怕搞砸一切", getLineRom(1), "yíng-zào-làng-màn-de-yuē-huì bù-hài-pà-gǎo-zá-yī-qiē")
+	Check("ZH line: 別用離開教我 失去的人最重要", getLineRom(2), "bié-yòng-lí-kāi-jiào-wǒ shī-qù-de-rén-zuì-zhòng-yào")
+	Check("ZH line punct: 你，好不好？", getLineRom(3), "nǐ，hǎo-bù-hǎo？")
+	Check("ZH line EN mix: 愛你 forever 一直", getLineRom(4), "ài-nǐ forever yī-zhí")
+}
+{
+	const zhSylSpace = await TransformProviderLyrics({
+		Type: "Syllable",
+		StartTime: 0,
+		EndTime: 10,
+		Content: [
+			{
+				Type: "Vocal",
+				OppositeAligned: false,
+				Lead: {
+					StartTime: 0,
+					EndTime: 5,
+					Syllables: MakeSyllables(["約", "會", " ", "不", "害", "怕"], [false, false, false, false, false, false])
+				}
+			},
+			{
+				Type: "Vocal",
+				OppositeAligned: false,
+				Lead: {
+					StartTime: 5,
+					EndTime: 10,
+					Syllables: MakeSyllables(["約", "會", "不", "害", "怕"], [true, false, true, true, false])
+				}
+			}
+		]
+	})
+	const s0 = zhSylSpace.Type === "Syllable" && zhSylSpace.Content[0].Type === "Vocal" ? zhSylSpace.Content[0].Lead.Syllables : []
+	const s1 = zhSylSpace.Type === "Syllable" && zhSylSpace.Content[1].Type === "Vocal" ? zhSylSpace.Content[1].Lead.Syllables : []
+	Check("ZH split (explicit space): 約|會| |不|害|怕", RenderSyllables(s0), "yuē-huì bù-hài-pà")
+	Check("ZH split (explicit space) 會 has no trailing -", s0[1]?.RomanizedText, "huì")
+	Check("ZH split (explicit space) 不 has no leading -", s0[3]?.RomanizedText, "bù-")
+	Check("ZH split (IsPartOfWord break): 約|會 / 不|害|怕", RenderSyllables(s1), "yuē-huì bù-hài-pà")
+	Check("ZH split (IsPartOfWord break) 會 has no trailing -", s1[1]?.RomanizedText, "huì")
+	Check("ZH split (IsPartOfWord break) 不 has no leading -", s1[2]?.RomanizedText, "bù-")
+}
+{
+	const zhSylMix = await TransformProviderLyrics({
+		Type: "Syllable",
+		StartTime: 0,
+		EndTime: 10,
+		Content: [
+			{
+				Type: "Vocal",
+				OppositeAligned: false,
+				Lead: {
+					StartTime: 0,
+					EndTime: 5,
+					Syllables: MakeSyllables(["你", "，", "好", "不", "好", "？"], [true, true, true, true, true, false])
+				}
+			},
+			{
+				Type: "Vocal",
+				OppositeAligned: false,
+				Lead: {
+					StartTime: 5,
+					EndTime: 10,
+					Syllables: MakeSyllables(["愛", "你", " ", "forever", " ", "一", "直"], [true, false, false, false, false, true, false])
+				}
+			}
+		]
+	})
+	const m0 = zhSylMix.Type === "Syllable" && zhSylMix.Content[0].Type === "Vocal" ? zhSylMix.Content[0].Lead.Syllables : []
+	const m1 = zhSylMix.Type === "Syllable" && zhSylMix.Content[1].Type === "Vocal" ? zhSylMix.Content[1].Lead.Syllables : []
+	Check("ZH split punct: 你|，|好|不|好|？", RenderSyllables(m0), "nǐ，hǎo-bù-hǎo？")
+	Check("ZH split EN mix: 愛|你| |forever| |一|直", RenderSyllables(m1), "ài-nǐ forever yī-zhí")
 }
 
 console.log(\`\\nTOTAL: \${passed} passed, \${failed} failed\`)

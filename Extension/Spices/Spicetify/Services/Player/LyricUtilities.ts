@@ -12,7 +12,7 @@ import Aromanize, { RomanizeKoreanSyllables } from "./Aromanize.ts"
 import { RomanizeJapaneseLineText, RomanizeJapaneseSyllables } from "./JapaneseRomanizer.ts"
 
 // Cache Version (bump whenever romanization logic or dictionary overrides change)
-export const ROMANIZER_VERSION = 6
+export const ROMANIZER_VERSION = 7
 
 // Lyrics Types
 type NaturalAlignment = ("Right" | "Left")
@@ -47,8 +47,12 @@ const RightToLeftLanguages = [
 	'men'
 ]
 
+const ZeroWidthRegex = /[\u200B-\u200D\uFEFF\u2060]/g
 const KoreanTextTest = /[\uac00-\ud7af]|[\u1100-\u11ff]|[\u3130-\u318f]|[\ua960-\ua97f]|[\ud7b0-\ud7ff]/
 const ChineseTextText = /([\u4E00-\u9FFF])/
+const StartsWithHanziRegex = /^[\u4E00-\u9FFF]/
+const EndsWithHanziRegex = /[\u4E00-\u9FFF]$/
+const CjkPunctuationRegex = /^[\u3001\u3002\uff0c\uff0e\uff01\uff1f\uff1a\uff1b\u300c-\u3015\uff08\uff09\u2026\u30fb]+$/
 const JapaneseTextText = /([ぁ-んァ-ン])/
 // Strictly Simplified-Chinese-only characters (absent from standard Japanese Joyo/Shinjitai kanji)
 const StrictChineseOnlyRegex = /[你您们这吗呢吧咱啥么个为从给让说对错还觉听读实经总应欢过时发样爱现]/
@@ -60,21 +64,42 @@ const GetNaturalAlignment = (language: string): NaturalAlignment => {
 	return (RightToLeftLanguages.includes(language) ? "Right" : "Left")
 }
 
+// Format Chinese text by running Pinyin ONLY on contiguous Hanzi runs so '-' appears
+// strictly between adjacent romanized Hanzi syllables (never next to spaces, punctuation, or English).
+const FormatChinesePinyinText = async (text: string): Promise<string> => {
+	const cleaned = text.replace(ZeroWidthRegex, "")
+	if (!ChineseTextText.test(cleaned)) {
+		return cleaned
+	}
+
+	const parts: string[] = []
+	let lastIndex = 0
+	for (const match of cleaned.matchAll(/[\u4E00-\u9FFF]+/g)) {
+		const matchIndex = match.index ?? 0
+		if (matchIndex > lastIndex) {
+			parts.push(cleaned.slice(lastIndex, matchIndex))
+		}
+		const hanziRun = match[0]
+		const syllables = await pinyin(hanziRun, { segment: false, group: true })
+		parts.push(syllables.map(entry => String(entry)).filter(s => s.length > 0).join("-"))
+		lastIndex = (matchIndex + hanziRun.length)
+	}
+	if (lastIndex < cleaned.length) {
+		parts.push(cleaned.slice(lastIndex))
+	}
+
+	return parts.join("")
+}
+
 const GenerateChineseRomanization = <L extends TextMetadata>(
 	lyricMetadata: L,
 	primaryLanguage: string
 ): Promise<RomanizedLanguage | void> => {
 	if ((primaryLanguage === "cmn") || ChineseTextText.test(lyricMetadata.Text)) {
 		return (
-			pinyin(
-				lyricMetadata.Text,
-				{
-					segment: false,
-					group: true
-				}
-			)
-			.then(result => {
-				lyricMetadata.RomanizedText = result.join("-")
+			FormatChinesePinyinText(lyricMetadata.Text)
+			.then(formatted => {
+				lyricMetadata.RomanizedText = formatted
 				return "Chinese" as const
 			})
 			.catch((error) => {
@@ -84,6 +109,94 @@ const GenerateChineseRomanization = <L extends TextMetadata>(
 	} else {
 		return Promise.resolve()
 	}
+}
+
+const RomanizeChineseSyllables = async (
+	syllables: Array<TextMetadata & { IsPartOfWord: boolean }>
+): Promise<boolean> => {
+	if (syllables.length === 0) {
+		return false
+	}
+
+	const cleanedTexts = syllables.map(s => s.Text.replace(ZeroWidthRegex, ""))
+	if (!cleanedTexts.some(t => ChineseTextText.test(t))) {
+		return false
+	}
+
+	const hasExplicitSpaceTokens = cleanedTexts.some(t => (t.length > 0) && /^\s+$/.test(t))
+	const originalPartOfWord = syllables.map(s => s.IsPartOfWord)
+
+	let anyRomanized = false
+	for (let i = 0; i < syllables.length; i += 1) {
+		const raw = cleanedTexts[i]
+		const syllable = syllables[i]
+
+		if ((raw.length === 0) || /^\s+$/.test(raw)) {
+			syllable.RomanizedText = ""
+			syllable.IsPartOfWord = true
+			continue
+		}
+
+		// Locate the next non-empty syllable and detect whether a real word break separates them
+		let nextIdx = -1
+		let sawSpaceBetween = /\s$/.test(raw)
+		for (let j = i + 1; j < syllables.length; j += 1) {
+			const nextRaw = cleanedTexts[j]
+			if (nextRaw.length === 0) {
+				continue
+			}
+			if (/^\s+$/.test(nextRaw)) {
+				sawSpaceBetween = true
+				continue
+			}
+			if (/^\s/.test(nextRaw)) {
+				sawSpaceBetween = true
+			}
+			nextIdx = j
+			break
+		}
+
+		const trimmed = raw.trim()
+		const nextTrimmed = (nextIdx >= 0) ? cleanedTexts[nextIdx].trim() : ""
+		const hasWordBreakAfter = (
+			(nextIdx === -1)
+			|| sawSpaceBetween
+			|| (!hasExplicitSpaceTokens && (originalPartOfWord[i] === false))
+		)
+
+		if (ChineseTextText.test(trimmed)) {
+			try {
+				let formatted = await FormatChinesePinyinText(trimmed)
+				const nextStartsWithHanzi = ((nextIdx >= 0) && StartsWithHanziRegex.test(nextTrimmed))
+				const endsWithHanzi = EndsWithHanziRegex.test(trimmed)
+
+				if (!hasWordBreakAfter && endsWithHanzi && nextStartsWithHanzi) {
+					formatted += "-"
+					syllable.IsPartOfWord = true
+				} else if (hasWordBreakAfter) {
+					syllable.IsPartOfWord = false
+				} else if (CjkPunctuationRegex.test(nextTrimmed)) {
+					syllable.IsPartOfWord = true
+				} else {
+					syllable.IsPartOfWord = originalPartOfWord[i]
+				}
+
+				syllable.RomanizedText = formatted
+				anyRomanized = true
+			} catch (error) {
+				console.warn("[BeautifulLyrics] Chinese syllable romanization failed:", error)
+			}
+		} else {
+			syllable.RomanizedText = trimmed
+			if (hasWordBreakAfter) {
+				syllable.IsPartOfWord = false
+			} else if (CjkPunctuationRegex.test(trimmed)) {
+				syllable.IsPartOfWord = true
+			}
+		}
+	}
+
+	return anyRomanized
 }
 
 const GenerateJapaneseRomanization = <L extends TextMetadata>(
@@ -273,17 +386,13 @@ export const TransformProviderLyrics = (providerLyrics: ProviderLyrics): Promise
 				return
 			}
 
-			// Clearly Chinese line (no kana, has simplified-only Hanzi or primary language is Chinese)
-			if (!hasKana && hasHanzi && ((lyrics.Language === "cmn") || (isJapaneseTrack && StrictChineseOnlyRegex.test(lineText)))) {
-				for (const syllable of syllables) {
-					if (ChineseTextText.test(syllable.Text)) {
-						romanizationPromises.push(
-							GenerateChineseRomanization(syllable, lyrics.Language).then(lang => {
-								if (lang !== undefined) usedLanguages.add(lang)
-							})
-						)
-					}
-				}
+			// Clearly Chinese line (no kana; either non-Japanese track with Hanzi, primary language cmn, or simplified-only Hanzi)
+			if (!hasKana && hasHanzi && (!isJapaneseTrack || (lyrics.Language === "cmn") || StrictChineseOnlyRegex.test(lineText))) {
+				romanizationPromises.push(
+					RomanizeChineseSyllables(syllables).then(romanized => {
+						if (romanized) usedLanguages.add("Chinese")
+					})
+				)
 				return
 			}
 
